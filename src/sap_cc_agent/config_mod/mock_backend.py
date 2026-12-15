@@ -9,9 +9,17 @@ from typing import Any
 class MockConfigBackend:
     """Deterministic SAP sandbox config simulator for zero-SAP testing and demos."""
 
-    def __init__(self, sid: str = "S4S", client: str = "100"):
+    def __init__(
+        self,
+        sid: str = "S4S",
+        client: str = "100",
+        sandboxes: list[tuple[str, str]] | None = None,
+    ):
         self.sid = sid.upper()
         self.client = str(client).zfill(3)
+        self.available_sandboxes: list[tuple[str, str]] = (
+            [(s.upper(), str(c).zfill(3)) for s, c in sandboxes] if sandboxes else [(self.sid, self.client)]
+        )
         self.current_tcode = "SESSION_MANAGER"
         self.selected = False
         self.pending_transport_popup = False
@@ -43,20 +51,23 @@ class MockConfigBackend:
     def list_sessions(self) -> list[dict[str, Any]]:
         return [
             {
-                "connection": 0,
+                "connection": idx,
                 "session": 0,
-                "sid": self.sid,
-                "client": self.client,
-                "title": f"SAP S/4HANA Sandbox {self.sid}/{self.client}",
+                "sid": s,
+                "client": c,
+                "title": f"SAP S/4HANA Sandbox {s}/{c}",
                 "transaction": self.current_tcode,
             }
+            for idx, (s, c) in enumerate(self.available_sandboxes)
         ]
 
     def select_session(self, sid: str, client: str) -> dict[str, Any]:
-        if sid.upper() != self.sid or str(client).zfill(3) != self.client:
-            raise ValueError(f"Mock session is {self.sid}/{self.client}, not {sid}/{client}")
+        pair = (sid.upper(), str(client).zfill(3))
+        if pair not in self.available_sandboxes:
+            raise ValueError(f"Mock session {pair[0]}/{pair[1]} not in configured sandboxes")
+        self.sid, self.client = pair
         self.selected = True
-        return self.list_sessions()[0]
+        return next(s for s in self.list_sessions() if s["sid"] == self.sid and s["client"] == self.client)
 
     def read_screen(self, window: str = "wnd[0]") -> dict[str, Any]:
         entries = self.tables.get(self.current_tcode, {})
@@ -177,7 +188,9 @@ class MockConfigBackend:
     ) -> dict[str, Any]:
         bucket = self.tables.setdefault(api_target, {})
         prev = deepcopy(bucket.get(key))
-        merged: dict[str, Any] = {**fields, **checkboxes}
+        merged: dict[str, Any] = dict(prev or {})
+        merged.update(fields)
+        merged.update(checkboxes)
         bucket[key] = merged
         self.pending_transport_popup = False
         self.last_statusbar = {"type": "S", "id": "API", "number": "001", "text": f"Updated {api_target}/{key}"}

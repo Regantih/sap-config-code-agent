@@ -243,10 +243,9 @@ class Policy:
                 halt=True,
             )
 
-    def check_execute_allowed(self, current_tcode: str, package_transactions: list[str] | None) -> None:
+    def check_execute_allowed(self, current_tcode: str, package_transactions: list[str] | None = None) -> None:
         tc = (current_tcode or "").strip().upper()
-        allowed = set(self.execute_allowed_transactions) | {t.upper() for t in (package_transactions or [])}
-        if tc not in allowed:
+        if tc not in self.execute_allowed_transactions:
             raise PolicyViolation(
                 "EXECUTE_NOT_ALLOWED",
                 f"Execute (F8) is not permitted in transaction '{tc}'.",

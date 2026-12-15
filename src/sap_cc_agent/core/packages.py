@@ -151,7 +151,7 @@ class ChangePackage:
         for obj in self.code_objects:
             if obj.object_type not in ALLOWED_CODE_OBJECT_TYPES:
                 raise ValueError(f"Unsupported code object_type: {obj.object_type}")
-            if obj.action not in ("create", "edit"):
+            if obj.action not in ("create", "edit", "upsert"):
                 raise ValueError(f"Unsupported code action: {obj.action}")
         if self.code_deletions and not self.allow_delete:
             raise ValueError("code_deletions requires code_gates.allow_delete = true.")
@@ -212,13 +212,15 @@ class ChangePackage:
         otype, oname = object_type.upper(), object_name.upper()
         for spec in self.code_objects:
             if spec.object_type == otype and spec.object_name == oname:
-                if action == "create" and spec.action != "create":
-                    raise PolicyViolation(
-                        "CODE_ACTION_NOT_APPROVED",
-                        f"{otype} {oname} is approved for '{spec.action}', not 'create'.",
-                        halt=True,
-                    )
-                return spec
+                if action == "activate":
+                    return spec
+                if spec.action == "upsert" or spec.action == action:
+                    return spec
+                raise PolicyViolation(
+                    "CODE_ACTION_NOT_APPROVED",
+                    f"{otype} {oname} is approved for '{spec.action}', not '{action}'.",
+                    halt=True,
+                )
         raise PolicyViolation(
             "CODE_OBJECT_NOT_APPROVED",
             f"{otype} {oname} is not declared in package {self.id}.",

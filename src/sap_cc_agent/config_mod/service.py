@@ -10,7 +10,7 @@ from ..core.audit import AuditLog
 from ..core.journal import Journal
 from ..core.packages import ChangePackage
 from ..core.policy import NAMED_KEYS, Policy, PolicyViolation
-from ..core.sanitize import wrap_untrusted
+from ..core.sanitize import sanitize_value, wrap_untrusted
 from .backend import ConfigBackend
 
 DIAGNOSIS_RULES = (
@@ -126,6 +126,13 @@ class ConfigService:
             else:
                 raise PolicyViolation("UNKNOWN_ACTION", f"Unsupported batch step action '{action}'.")
 
+        if saving_step and pkg is not None:
+            for df, dv in (current_state.get("fields") or {}).items():
+                if isinstance(dv, bool):
+                    pkg.check_checkbox_value(str(df), dv, change_id=change_id)
+                else:
+                    pkg.check_field_value(str(df), str(dv), change_id=change_id)
+
         cmd_id = uuid.uuid4().hex
         self.journal.add_command(cmd_id, run["run_id"] if run else None, "config.batch", {"steps": steps}, mutating=True)
         res = self.backend.execute_batch(steps, allow_save=saving_step and save_allowed)
@@ -180,6 +187,18 @@ class ConfigService:
             raise PolicyViolation("NO_ACTIVE_RUN", "API config mutation requires an active approved run.")
         if run["saves"] >= pkg.max_saves:
             raise PolicyViolation("SAVE_BUDGET_EXHAUSTED", f"Run reached max_saves={pkg.max_saves}.", halt=True)
+        matched_changes = [
+            c for c in pkg.config_changes
+            if (not change_id or c.id == change_id)
+            and c.api_target == api_target
+            and (not c.key or c.key == key)
+        ]
+        if not matched_changes:
+            raise PolicyViolation(
+                "API_TARGET_NOT_APPROVED",
+                f"API target '{api_target}' with key '{key}' is not declared in package {pkg.id}.",
+                halt=True,
+            )
         for fname, val in fields.items():
             pkg.check_field_value(fname, str(val), change_id=change_id)
         for cname, sel in checkboxes.items():
@@ -235,17 +254,26 @@ class ConfigService:
         else:
             screen = self.backend.read_screen()
             entries = screen.get("entries", {})
-            data = (entries.get(key) if key else None) or screen.get("fields") or {}
+            if key:
+                data = entries.get(key) or {}
+            else:
+                data = screen.get("fields") or {}
         checks = []
         for exp in expectations:
             fname = str(exp["field"]).upper()
             expected = exp["expected"]
-            actual = data.get(fname)
-            checks.append({"field": fname, "expected": expected, "actual": actual, "passed": actual == expected})
+            raw_actual = data.get(fname)
+            actual = sanitize_value(raw_actual)
+            checks.append({"field": fname, "expected": expected, "actual": actual, "passed": raw_actual == expected})
         passed = all(c["passed"] for c in checks) and bool(checks)
         self.journal.add_verification(run["run_id"] if run else None, label, passed, {"checks": checks})
         self.audit.append("verification", run_id=run["run_id"] if run else None, label=label, passed=passed, checks=checks)
-        return {"status": "ok", "passed": passed, "checks": checks}
+        return {
+            "status": "ok",
+            "passed": passed,
+            "checks": checks,
+            "untrusted_checks": wrap_untrusted(checks, provenance=f"sap_verify:{api_target or key or label}"),
+        }
 
     def diagnose(self) -> dict[str, Any]:
         state = self.backend.read_screen()

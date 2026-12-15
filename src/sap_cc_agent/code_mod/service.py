@@ -257,16 +257,18 @@ class CodeService:
         if not run or not pkg or run["status"] != "active":
             raise PolicyViolation("NO_ACTIVE_RUN", "Activation requires an active approved run.")
         otype, oname = self.policy.check_abap_object_name(object_type, object_name)
-        pkg.check_code_object(otype, oname, action="edit")
+        pkg.check_code_object(otype, oname, action="activate")
+        if run["saves"] >= pkg.max_saves:
+            raise PolicyViolation("SAVE_BUDGET_EXHAUSTED", f"Run reached max_saves={pkg.max_saves}.", halt=True)
         key = f"{otype}:{oname}"
         gate = self.journal.get_code_gate(run["run_id"], key) or {}
         if not gate.get("diff_reviewed"):
             raise PolicyViolation("GATE_DIFF_MISSING", f"Cannot activate {key}: diff review gate not passed.")
         if not gate.get("syntax_passed"):
             raise PolicyViolation("GATE_SYNTAX_FAILED", f"Cannot activate {key}: syntax check gate not passed.")
-        if pkg.require_atc and not gate.get("atc_passed"):
+        if (pkg.require_atc or self.policy.max_atc_priority_block > 0) and not gate.get("atc_passed"):
             raise PolicyViolation("GATE_ATC_FAILED", f"Cannot activate {key}: ATC quality gate not passed.")
-        if (pkg.require_unit_tests and self.policy.require_unit_tests_pass) and not gate.get("unit_passed"):
+        if (pkg.require_unit_tests or self.policy.require_unit_tests_pass) and not gate.get("unit_passed"):
             raise PolicyViolation("GATE_UNIT_FAILED", f"Cannot activate {key}: ABAP Unit test gate not passed.")
         res = self.backend.activate_object(otype, oname)
         self.journal.set_code_gate(run["run_id"], key, activated=True)

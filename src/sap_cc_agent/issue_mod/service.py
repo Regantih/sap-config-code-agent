@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from ..config_mod.backend import ConfigBackend
 from ..core.audit import AuditLog
 from ..core.journal import Journal
 from ..core.policy import Policy, PolicyViolation
-from ..core.sanitize import wrap_untrusted
+from ..core.sanitize import clean_text, wrap_untrusted
 from .analyzer import MockVideoAnalyzer, VideoAnalyzer
 from .redactor import redact_analysis, redact_text
 
@@ -127,13 +128,13 @@ class IssueToFixService:
         ]
         for idx, md in enumerate(issue.get("master_data_needed", []), 1):
             api_target = f"odata:YY1_MASKED_{md['entity']}"
-            fields_toml = ", ".join(f'"{k.upper()}" = "{v}"' for k, v in md["fields"].items())
+            fields_toml = ", ".join(f"{json.dumps(str(k).upper())} = {json.dumps(str(v))}" for k, v in md["fields"].items())
             lines += [
                 "[[config_changes]]",
                 f'id = "md-{idx}"',
-                f'object = "Masked {md["entity"]}"',
-                f'key = "{md["masked_id"]}"',
-                f'api_target = "{api_target}"',
+                f"object = {json.dumps('Masked ' + str(md['entity']))}",
+                f"key = {json.dumps(str(md['masked_id']))}",
+                f"api_target = {json.dumps(api_target)}",
                 f"fields = {{ {fields_toml} }}",
                 "",
             ]
@@ -178,6 +179,7 @@ class IssueToFixService:
         for obj in issue.get("suspected_objects", []):
             if obj.get("kind") == "config":
                 tcode = obj.get("transaction", "OBB8")
+                self.policy.check_transaction(tcode, None)
                 self.config_backend.start_transaction(tcode, allow_leave=True)
                 screen = self.config_backend.read_screen()
                 if obj.get("key") not in screen.get("entries", {}):
@@ -245,17 +247,31 @@ class IssueToFixService:
         for obj in issue.get("suspected_objects", []):
             if obj.get("kind") == "config":
                 tcode = obj.get("transaction", "OBB8")
+                self.policy.check_transaction(tcode, None)
                 self.config_backend.start_transaction(tcode, allow_leave=True)
                 entries = self.config_backend.read_screen().get("entries", {})
-                found = obj.get("key") in entries
-                checks.append({"field": f"{tcode}:{obj.get('key')}", "expected": "present", "actual": "present" if found else "missing", "passed": found})
+                row = entries.get(obj.get("key"))
+                expected_fields = obj.get("expected_fields") or {}
+                if row is None:
+                    checks.append({"field": f"{tcode}:{obj.get('key')}", "expected": "present", "actual": "missing", "passed": False})
+                elif expected_fields:
+                    for ef, ev in expected_fields.items():
+                        act = row.get(ef)
+                        checks.append({"field": f"{tcode}:{obj.get('key')}.{ef}", "expected": ev, "actual": act, "passed": act == ev})
+                else:
+                    checks.append({"field": f"{tcode}:{obj.get('key')}", "expected": "present", "actual": "present", "passed": True})
             elif obj.get("kind") == "code":
                 try:
                     code_obj = self.adt_backend.read_object(obj["object_type"], obj["object_name"])
-                    active = bool(code_obj.get("active"))
-                    checks.append({"field": f"{obj['object_type']}:{obj['object_name']}", "expected": "active", "actual": "active" if active else "inactive", "passed": active})
+                    src = str(code_obj.get("source", ""))
+                    active = bool(code_obj.get("active")) and bool(src.strip())
+                    syn = self.adt_backend.syntax_check(obj["object_type"], obj["object_name"])
+                    unit = self.adt_backend.run_unit_tests(obj["object_type"], obj["object_name"])
+                    ok_code = active and bool(syn.get("passed")) and bool(unit.get("passed"))
+                    actual_state = "active+verified" if ok_code else ("active_failed_checks" if active else "inactive")
+                    checks.append({"field": f"{obj['object_type']}:{obj['object_name']}", "expected": "active+verified", "actual": actual_state, "passed": ok_code})
                 except KeyError:
-                    checks.append({"field": f"{obj['object_type']}:{obj['object_name']}", "expected": "active", "actual": "missing", "passed": False})
+                    checks.append({"field": f"{obj['object_type']}:{obj['object_name']}", "expected": "active+verified", "actual": "missing", "passed": False})
         passed = bool(checks) and all(c["passed"] for c in checks)
         issue["regression_passed"] = passed
         issue["regression_checks"] = checks
@@ -278,9 +294,17 @@ class IssueToFixService:
         counts: dict[str, int] = {}
         body = requirement_text
         if spec_path:
-            sp = Path(spec_path)
-            if sp.exists():
-                body = body + "\n" + sp.read_text(encoding="utf-8")
+            allowed_root = self.policy.packages_dir.resolve()
+            sp = Path(spec_path).resolve()
+            try:
+                sp.relative_to(allowed_root)
+            except ValueError as exc:
+                raise PolicyViolation(
+                    "SPEC_PATH_OUTSIDE_PACKAGES_DIR",
+                    f"Spec path must reside inside {allowed_root}.",
+                ) from exc
+            if sp.exists() and sp.is_file():
+                body = body + "\n" + clean_text(sp.read_text(encoding="utf-8"))
         if recording_path:
             raw = self.analyzer.analyze(Path(recording_path))
             rec_data, rec_counts = redact_analysis(raw)
@@ -288,27 +312,52 @@ class IssueToFixService:
                 counts[k] = counts.get(k, 0) + v
             body = body + "\n" + rec_data.get("transcript", "")
 
-        clean_title = redact_text(title, counts)
-        clean_body = redact_text(body, counts)
+        clean_title = clean_text(redact_text(title, counts))
+        clean_body = clean_text(redact_text(body, counts))
         work_id = "REQ-" + uuid.uuid4().hex[:8].upper()
+
+        combined = f"{clean_title}\n{clean_body}"
+        tcode_match = re.search(r"\b(OBB8|OBA3|OB52|OX02|OVX5|FBZP)\b", combined, re.I)
+        key_match = re.search(r"\b([ZY][0-9A-Z]{2,6})\b", combined)
+        cds_match = re.search(r"\b(Z[IC]_[A-Z0-9_]{3,28})\b", combined)
+        clas_match = re.search(r"\b(ZCL_[A-Z0-9_]{3,26})\b", combined)
+
+        impacted_objects: list[dict[str, Any]] = []
+        acceptance_criteria: list[dict[str, Any]] = []
+        if tcode_match or key_match:
+            tc = tcode_match.group(1).upper() if tcode_match else "OBB8"
+            key_val = key_match.group(1).upper() if key_match else "ZNEW"
+            impacted_objects.append({"kind": "config", "object": "V_T052" if tc == "OBB8" else f"VIEW_{tc}", "key": key_val, "transaction": tc})
+            acceptance_criteria.append(
+                {"id": f"AC-{len(acceptance_criteria) + 1}", "description": f"Customizing key {key_val} exists and is verified in {tc}.", "kind": "config", "transaction": tc, "key": key_val}
+            )
+        if cds_match:
+            cds_name = cds_match.group(1).upper()
+            impacted_objects.append({"kind": "code", "object_type": "DDLS", "object_name": cds_name, "extension_type": "CDS"})
+            acceptance_criteria.append(
+                {"id": f"AC-{len(acceptance_criteria) + 1}", "description": f"CDS view {cds_name} is active with clean ATC.", "kind": "code", "object_type": "DDLS", "object_name": cds_name}
+            )
+        if clas_match:
+            cls_name = clas_match.group(1).upper()
+            impacted_objects.append({"kind": "code", "object_type": "CLAS", "object_name": cls_name, "extension_type": "ABAP"})
+            acceptance_criteria.append(
+                {"id": f"AC-{len(acceptance_criteria) + 1}", "description": f"ABAP class {cls_name} passes ATC & ABAP Unit.", "kind": "code", "object_type": "CLAS", "object_name": cls_name}
+            )
+        if not impacted_objects:
+            impacted_objects.append({"kind": "code", "object_type": "CLAS", "object_name": "ZCL_CUSTOM_REQ", "extension_type": "ABAP"})
+            acceptance_criteria.append(
+                {"id": "AC-1", "description": "Custom implementation passes ATC, ABAP Unit, and scenario verification.", "kind": "code", "object_type": "CLAS", "object_name": "ZCL_CUSTOM_REQ"}
+            )
 
         user_story = (
             f"As an SAP business user, I want {clean_title.lower()} "
             f"so that the requested process runs cleanly in S/4HANA."
         )
-        acceptance_criteria = [
-            {"id": "AC-1", "description": "Standard customizing key exists and is verified in sandbox.", "kind": "config", "transaction": "OBB8", "key": "Z060"},
-            {"id": "AC-2", "description": "CDS/ABAP extension is active with clean ATC and passing ABAP Unit tests.", "kind": "code", "object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT"},
-        ]
-        impacted_objects = [
-            {"kind": "config", "object": "V_T052", "key": "Z060", "transaction": "OBB8"},
-            {"kind": "code", "object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT", "extension_type": "CDS"},
-        ]
         master_data_needed = [
             {
                 "entity": "CUSTOMER",
                 "masked_id": "C_MASK_01",
-                "fields": {"NAME1": "MASKED_CUSTOMER_01", "ZTERM": "Z060"},
+                "fields": {"NAME1": "MASKED_CUSTOMER_01", "REF_REQ": work_id},
             }
         ]
         item = {

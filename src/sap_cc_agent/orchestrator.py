@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from .code_mod.adt_http import HttpAdtBackend
 from .code_mod.backend import AdtBackend
 from .code_mod.mock_backend import MockAdtBackend
 from .code_mod.service import CodeService
@@ -41,8 +43,25 @@ class SapOrchestrator:
         self.approvals = ApprovalStore(policy.state_dir, self.signing_key)
         default_sid = policy.sandboxes[0].sid if policy.sandboxes else "S4S"
         default_client = policy.sandboxes[0].client if policy.sandboxes else "100"
-        self.config_backend: ConfigBackend = config_backend or MockConfigBackend(default_sid, default_client)
-        self.adt_backend: AdtBackend = adt_backend or MockAdtBackend(default_sid, default_client)
+        all_sandboxes = [(s.sid, s.client) for s in policy.sandboxes] or [(default_sid, default_client)]
+        self.config_backend: ConfigBackend = config_backend or MockConfigBackend(
+            default_sid, default_client, sandboxes=all_sandboxes
+        )
+        if adt_backend is not None:
+            self.adt_backend: AdtBackend = adt_backend
+        elif policy.backend == "http_adt":
+            sb0 = policy.sandboxes[0] if policy.sandboxes else None
+            if not sb0 or not sb0.adt_url:
+                raise PolicyViolation("ADT_URL_MISSING", "backend='http_adt' requires a sandbox with adt_url.")
+            self.adt_backend = HttpAdtBackend(
+                base_url=sb0.adt_url,
+                client=sb0.client,
+                username=os.environ.get("SAP_ADT_USER", ""),
+                password=os.environ.get("SAP_ADT_PASSWORD", ""),
+                bearer_token=os.environ.get("SAP_ADT_BEARER_TOKEN", ""),
+            )
+        else:
+            self.adt_backend = MockAdtBackend(default_sid, default_client)
         self.config_svc = ConfigService(policy, self.journal, self.audit, self.config_backend)
         self.code_svc = CodeService(policy, self.journal, self.audit, self.adt_backend)
         self.issue_svc = IssueToFixService(
@@ -65,6 +84,7 @@ class SapOrchestrator:
                 f"Package {run['package_id']} changed on disk during run; halting.",
                 halt=True,
             )
+        self.approvals.require(pkg)
         return pkg
 
     def _halt(self, run: dict[str, Any] | None, reason: str) -> None:

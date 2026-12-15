@@ -31,6 +31,10 @@ def redact_analysis(raw: RawRecordingAnalysis) -> tuple[dict[str, Any], dict[str
     name_replacements: list[tuple[str, str]] = []
     masked_master_data = []
     for idx, md in enumerate(raw.master_data_refs, 1):
+        masked_id = md.get("masked_id") or f"MASK_{idx:02d}"
+        src_id = str(md.get("source_id", "")).strip()
+        if src_id:
+            name_replacements.append((src_id, masked_id))
         masked_fields = {}
         for k, v in (md.get("fields") or {}).items():
             if k.upper() in ("NAME1", "NAME", "CUSTOMER_NAME", "VENDOR_NAME"):
@@ -39,12 +43,17 @@ def redact_analysis(raw: RawRecordingAnalysis) -> tuple[dict[str, Any], dict[str
                     name_replacements.append((str(v), mask))
                 masked_fields[k] = mask
                 counts["name"] = counts.get("name", 0) + 1
+            elif k.upper() in ("LIFNR", "KUNNR", "MATNR", "PERNR"):
+                if str(v).strip():
+                    name_replacements.append((str(v), masked_id))
+                masked_fields[k] = masked_id
+                counts["source_id"] = counts.get("source_id", 0) + 1
             else:
                 masked_fields[k] = redact_text(str(v), counts)
         masked_master_data.append(
             {
                 "entity": md.get("entity", "MASTER_DATA"),
-                "masked_id": md.get("masked_id") or f"MASK_{idx:02d}",
+                "masked_id": masked_id,
                 "fields": masked_fields,
             }
         )

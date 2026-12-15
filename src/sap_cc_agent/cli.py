@@ -70,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(pkg.summary(), indent=2, ensure_ascii=False))
         print(f"\nPackage {pkg.id} | Sandbox {pkg.sid}/{pkg.client} | SHA-256 {pkg.sha256}")
         if args.yes_demo_hash:
+            if policy.backend != "mock":
+                print("Refused: --yes-demo-hash is only permitted when backend='mock'.", file=sys.stderr)
+                return 1
             if args.yes_demo_hash != pkg.sha256[:8]:
                 print("Hash mismatch. Not approved.")
                 return 1

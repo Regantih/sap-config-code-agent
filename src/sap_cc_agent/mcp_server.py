@@ -146,9 +146,23 @@ class McpStdioServer:
             try:
                 msg = json.loads(stripped)
             except json.JSONDecodeError:
-                reply: dict[str, Any] | None = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+                reply: Any = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
             else:
-                reply = self.handle(msg)
+                if isinstance(msg, list):
+                    if not msg:
+                        reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+                    else:
+                        batch_replies = [
+                            self.handle(item) if isinstance(item, dict)
+                            else {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+                            for item in msg
+                        ]
+                        filtered = [r for r in batch_replies if r is not None]
+                        reply = filtered if filtered else None
+                elif isinstance(msg, dict):
+                    reply = self.handle(msg)
+                else:
+                    reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
             if reply is not None:
                 stdout.write(json.dumps(reply, ensure_ascii=False, default=str) + "\n")
                 stdout.flush()

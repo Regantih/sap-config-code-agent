@@ -33,7 +33,9 @@ BAD_ATC_CLASS = GOOD_CLASS.replace("rv_days = 45.", "BREAK-POINT.\n    rv_days =
 BAD_UNIT_CLASS = GOOD_CLASS.replace("METHOD test_z045_days.\n", "METHOD test_z045_days.\n    FAIL_UNIT_TEST.\n")
 
 
-def _setup_code_orch(tmp_path: Path, workbench_tr: str = "S4SK900201", allow_delete: bool = False) -> SapOrchestrator:
+def _setup_code_orch(
+    tmp_path: Path, workbench_tr: str = "S4SK900201", allow_delete: bool = False, action: str = "create"
+) -> SapOrchestrator:
     key = secrets.token_bytes(32)
     pkg_dir = tmp_path / "packages"
     pkg_dir.mkdir(parents=True)
@@ -48,7 +50,7 @@ def _setup_code_orch(tmp_path: Path, workbench_tr: str = "S4SK900201", allow_del
         'max_saves = 5\n'
         f'[transports]\nworkbench = "{workbench_tr}"\n'
         '[[code_objects]]\nobject_type = "CLAS"\nobject_name = "ZCL_PAYMENT_HELPER"\n'
-        'abap_package = "ZDEV"\naction = "create"\n'
+        f'abap_package = "ZDEV"\naction = "{action}"\n'
         f'[code_gates]\nrequire_atc = true\nmax_atc_priority = 2\nrequire_unit_tests = true\nallow_delete = {str(allow_delete).lower()}\n'
         + del_block,
         encoding="utf-8",
@@ -109,7 +111,7 @@ def test_full_abap_lifecycle_with_all_gates(tmp_path: Path):
 
 
 def test_atc_and_unit_gates_block_activation(tmp_path: Path):
-    orch = _setup_code_orch(tmp_path)
+    orch = _setup_code_orch(tmp_path, action="upsert")
     orch.call("begin_run", package_id="CODE-ZCL")
 
     # ATC P1 finding (BREAK-POINT) blocks activation
