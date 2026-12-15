@@ -1,0 +1,25 @@
+[package]
+id = "CODE-ZCL-DEMO"
+title = "Create ZCL_PAYMENT_HELPER ABAP class with ABAP Unit test"
+description = "Creates a clean-core helper class in package ZDEV with ATC and ABAP Unit gates."
+sid = "S4S"
+client = "100"
+max_saves = 5
+max_commands = 100
+expires = "2027-12-31"
+
+[transports]
+workbench = "S4SK900201"
+
+[[code_objects]]
+object_type = "CLAS"
+object_name = "ZCL_PAYMENT_HELPER"
+abap_package = "ZDEV"
+action = "create"
+description = "Payment term calculation helper with unit tests"
+
+[code_gates]
+require_atc = true
+max_atc_priority = 2
+require_unit_tests = true
+allow_delete = false

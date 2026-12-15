@@ -1,0 +1,32 @@
+# Example policy for sap-config-code-agent.
+# Copy to config/policy.toml and customize for your SAP S/4HANA sandbox.
+# Keep state_dir and key_file outside the AI agent's writable workspace.
+
+[server]
+state_dir = "~/.sapcc"
+key_file = "~/.sapcc/signing.key"
+packages_dir = "../packages"
+max_mode = "plan"                   # read | plan | change
+command_timeout_s = 30.0
+max_retries_per_step = 3
+backend = "mock"                    # mock | live
+
+[[sandboxes]]
+sid = "S4S"
+client = "100"
+role = "sandbox"
+adt_url = "https://s4s-sandbox.internal:44300"
+description = "S/4HANA Sandbox"
+
+[safety]
+production_sids = ["PRD", "P01", "PS4", "P00"]
+production_host_patterns = ["prod", "prd"]
+# Default-deny: only these transactions can be opened in plan/navigate mode outside a run.
+navigate_allowlist = ["OBB8", "SE16", "SM30"]
+execute_allowed_transactions = ["SE16", "SE16H", "OBB8"]
+allowed_abap_namespaces = ["Z", "Y"]
+max_atc_priority_block = 2          # Block activation on ATC Priority 1 or 2 findings
+require_unit_tests_pass = true
+extra_blocked_transactions = []
+extra_deny_patterns = []
+extra_halt_patterns = []
