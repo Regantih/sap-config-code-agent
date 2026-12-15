@@ -38,4 +38,20 @@ jobs:
           SAP_ADT_VERIFY_SSL: ${{ secrets.SAP_ADT_VERIFY_SSL }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: pytest -v -m live
+      - name: Run real walkthrough (when SAP_API_KEY secret is set)
+        env:
+          SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SAP_ADT_URL: ${{ secrets.SAP_ADT_URL }}
+          SAP_ADT_USER: ${{ secrets.SAP_ADT_USER }}
+          SAP_ADT_PASSWORD: ${{ secrets.SAP_ADT_PASSWORD }}
+        run: |
+          if [ -n "${SAP_API_KEY:-}" ]; then
+            bash scripts/real_walkthrough.sh
+          else
+            echo "SKIPPED: SAP_API_KEY secret not set."
+          fi

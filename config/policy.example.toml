@@ -18,6 +18,7 @@ adt_backend = "http_adt"            # http_adt | mock
 # Auto-detect from env or set explicitly: anthropic | openai | openai_compatible | gemini | bedrock | none
 provider = ""
 # model = "claude-sonnet-5-5"
+# max_tokens = 8192                   # Override via SAPCC_LLM_MAX_TOKENS (codegen defaults to 8192)
 codegen_max_iterations = 3
 
 [[sandboxes]]

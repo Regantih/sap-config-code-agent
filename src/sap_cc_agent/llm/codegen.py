@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from ..core.policy import PolicyViolation
-from .provider import LlmProvider
+from .provider import DEFAULT_CODEGEN_MAX_TOKENS, LlmProvider
 
 ALLOWED_CODEGEN_CLASSIFICATIONS = frozenset({"custom_code", "extension"})
 ALLOWED_CODEGEN_OBJECT_TYPES = frozenset({"CLAS", "DDLS", "BDEF"})
@@ -277,6 +277,7 @@ def generate_abap_code(
         user_payload=payload,
         schema=ABAP_CODEGEN_SCHEMA,
         provenance="sap_fit_gap_codegen",
+        max_tokens=DEFAULT_CODEGEN_MAX_TOKENS,
     )
 
     otype = str(raw["object_type"]).strip().upper()
@@ -340,6 +341,7 @@ def revise_abap_code(
         user_payload=payload,
         schema=ABAP_CODEGEN_SCHEMA,
         provenance="sap_codegen_revision",
+        max_tokens=DEFAULT_CODEGEN_MAX_TOKENS,
     )
 
     otype = str(raw["object_type"]).strip().upper()
