@@ -16,7 +16,7 @@ Mocks exist **only inside unit tests**. Every product code path talks to a real 
 | Capability | Real Backend | Optional Extra | Live Verification Status (v1.1) | Credentials Required |
 | --- | --- | --- | --- | --- |
 | **OData v2/v4 Config & Master-Data Replication** | `ODataConfigBackend` (`APIKey`, Basic, OAuth2 Client Credentials, CSRF, `$batch`, paging, retries, ETag/`If-Match`) | built-in | **Verified live** against SAP Business Accelerator Hub (`sandbox.api.sap.com`) when `SAP_API_KEY` is set | `SAP_API_KEY` (Hub sandbox) or `SAP_ODATA_USER`/`SAP_ODATA_PASSWORD` or `SAP_ODATA_CLIENT_ID`/`SAP_ODATA_CLIENT_SECRET` |
-| **LLM Vision, Root-Cause & Fit-Gap** | `AnthropicProvider` (default) / `OpenAIProvider` + `ffmpeg` keyframes, strict JSON-schema validation, `untrusted_sap_data` isolation | built-in (`ffmpeg` on PATH for MP4) | **Live-ready** with BYO provider key (`ffmpeg` keyframes verified; API calls live when key is set) | `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` |
+| **LLM Vision, Root-Cause, Fit-Gap & ABAP Cloud Codegen** | `AnthropicProvider` (default), `OpenAIProvider`, `OpenAICompatibleProvider` (Azure/OpenRouter/Groq/Mistral/Ollama/vLLM), `GeminiProvider`, optional `BedrockProvider` + `ffmpeg` keyframes + Clean Core static linter | built-in (`ffmpeg` for MP4; `boto3` for Bedrock) | **Live-ready against any configured LLM** (`sap_code_generate`, `sap_code_write_test_fix`, fit-gap, root-cause); **compile/ATC/ABAP Unit against a real ABAP system is NOT verified yet** (offline mode runs local Clean Core static lint only, clearly labeled not compiled) | Any BYO LLM key below (auto-detected) |
 | **Tabular ML Screening & Triage** | `TabPFNClassifier` (`sap_ml_screen_master_data`, `sap_ml_triage`) | `pip install -e ".[ml]"` | **Live-ready** with `[ml]` extra (open-source `tabpfn`; no weights vendored; see [`docs/ML.md`](docs/ML.md)) | None (optional `[ml]` install) |
 | **ABAP Development (ADT REST)** | `HttpAdtBackend` (`/sap/bc/adt/...`: login/OAuth + CSRF, lock/unlock, CLAS/PROG/DDLS/BDEF/SRVD, syntax, ATC, ABAP Unit, activate, transport assign) | built-in | **Implemented (real BYO code), not live-verified in v1.1** — SAP discontinued the ABAP Cloud Developer Trial Docker image on 2026-11-17 and BTP trials are offline until 2027; bring your own S/4HANA or BTP ABAP sandbox | `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) |
 | **SAP GUI Scripting (Windows)** | `WindowsSapGuiBackend` (`pywin32` COM against running SAP Logon, policy-guarded) | `pip install -e ".[gui]"` | **Implemented (real BYO code), not live-verified in CI** — requires Windows + SAP Logon | Human-authenticated SAP Logon sandbox session on Windows |
@@ -31,9 +31,23 @@ This repository ships **zero API keys, zero default passwords, and zero shared e
 | `SAP_ODATA_USER` / `SAP_ODATA_PASSWORD` | Your S/4HANA sandbox admin (Basic auth mode) | `ODataClient` raises `ODataError` |
 | `SAP_ODATA_CLIENT_ID` / `SAP_ODATA_CLIENT_SECRET` + `SAP_ODATA_TOKEN_URL` | Your SAP BTP / S/4HANA Cloud Communication Arrangement (OAuth2 mode) | `ODataClient` raises `ODataError` |
 | `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) | Your own S/4HANA sandbox or BTP ABAP Environment (SAP free Docker & BTP trials are offline until 2027) | `SapOrchestrator` raises `PolicyViolation("ADT_URL_MISSING")`; `@pytest.mark.live` ADT tests skip (`no ABAP system available until SAP trials return in 2027`) |
-| `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` | [console.anthropic.com](https://console.anthropic.com) or [platform.openai.com](https://platform.openai.com) | `build_llm_provider` raises `LlmConfigError`; `analyze_recording` in live mode raises `PolicyViolation("LLM_ANALYZER_NOT_CONFIGURED")` (never silently falls back to a mock) |
-| `SAPCC_LLM_MODEL` (optional) | Override default model (`claude-sonnet-5-5` for Anthropic, `gpt-4o-mini` for OpenAI) | Uses provider default model |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `SAPCC_LLM_BASE_URL` (+ `SAPCC_LLM_API_KEY`), or AWS Bedrock | Any supported LLM provider (auto-detected, or set `SAPCC_LLM_PROVIDER`) | `build_llm_provider` raises `LlmConfigError`; never silently falls back to a mock |
+| `SAPCC_LLM_PROVIDER` / `SAPCC_LLM_MODEL` (optional) | Override auto-detected provider (`anthropic`, `openai`, `openai_compatible`, `gemini`, `bedrock`) and model (`claude-sonnet-5-5`, `gpt-4o-mini`, `gemini-2.5-flash`, etc.) | Auto-detects from whichever key is set; uses provider default model |
 | `TABPFN_TOKEN` (optional) | Only needed if you intentionally install `tabpfn >= 2.1 / 10.x` instead of the pinned `[ml]` extra (`tabpfn>=2.0,<2.1`) | Pinned `[ml]` extra downloads ungated v2 weights; unpinned versions raise `MlRuntimeError` with setup instructions |
+
+### One-Line Setup per LLM Provider (BYOK)
+
+Set whichever provider you prefer (auto-detected automatically, or override with `SAPCC_LLM_PROVIDER`):
+
+- **Anthropic (default)**: `export ANTHROPIC_API_KEY="<key>"` (default `claude-sonnet-5-5`)
+- **OpenAI**: `export OPENAI_API_KEY="<key>"` (default `gpt-4o-mini`)
+- **Google Gemini**: `export GEMINI_API_KEY="<key>"` (default `gemini-2.5-flash`)
+- **OpenRouter**: `export SAPCC_LLM_BASE_URL="https://openrouter.ai/api/v1" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="anthropic/claude-sonnet-4"`
+- **Azure OpenAI**: `export SAPCC_LLM_BASE_URL="https://<res>.openai.azure.com/openai/deployments/<dep>?api-version=2024-10-21" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="<dep>"`
+- **Groq**: `export SAPCC_LLM_BASE_URL="https://api.groq.com/openai/v1" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="llama-3.3-70b-versatile"`
+- **Mistral**: `export SAPCC_LLM_BASE_URL="https://api.mistral.ai/v1" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="mistral-large-latest"`
+- **Local Ollama / vLLM (no key)**: `export SAPCC_LLM_BASE_URL="http://localhost:11434/v1" SAPCC_LLM_MODEL="qwen2.5-coder:14b"`
+- **AWS Bedrock (optional `pip install boto3`)**: `export SAPCC_LLM_PROVIDER="bedrock" AWS_REGION="us-east-1" SAPCC_LLM_MODEL="us.anthropic.claude-sonnet-4-20250514-v1:0"`
 
 ## Non-Negotiable Safety Controls
 

@@ -15,8 +15,10 @@ config_backend = "odata"            # odata | gui | mock
 adt_backend = "http_adt"            # http_adt | mock
 
 [llm]
-provider = "anthropic"              # anthropic (ANTHROPIC_API_KEY) | openai (OPENAI_API_KEY) | none
-# model = "claude-sonnet-4-20250514"
+# Auto-detect from env or set explicitly: anthropic | openai | openai_compatible | gemini | bedrock | none
+provider = ""
+# model = "claude-sonnet-5-5"
+codegen_max_iterations = 3
 
 [[sandboxes]]
 sid = "S4S"

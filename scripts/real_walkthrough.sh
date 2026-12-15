@@ -29,6 +29,7 @@ from sap_cc_agent.config_mod.odata_backend import (
     ODataConfig,
     replicate_hub_master_data,
 )
+from sap_cc_agent.llm.codegen import generate_abap_code
 from sap_cc_agent.llm.provider import LlmConfigError, build_llm_provider
 from sap_cc_agent.llm.reasoning import reason_fit_gap
 from sap_cc_agent.ml.tabpfn_service import (
@@ -81,11 +82,11 @@ except MlDependencyError as exc:
 
 print("")
 print("========================================================================")
-print("STEP 3: REAL LLM FIT-GAP REASONING (ANTHROPIC_API_KEY / OPENAI_API_KEY)")
+print("STEP 3: REAL LLM FIT-GAP REASONING (ANY CONFIGURED BYO LLM PROVIDER)")
 print("========================================================================")
-provider_name = "openai" if (os.environ.get("OPENAI_API_KEY") and not os.environ.get("ANTHROPIC_API_KEY")) else "anthropic"
+provider = None
 try:
-    provider = build_llm_provider(provider_name)
+    provider = build_llm_provider()
     fg = reason_fit_gap(
         provider,
         {
@@ -111,7 +112,7 @@ print("STEP 4: REAL ABAP ADT REST CHECK (SAP_ADT_URL)")
 print("========================================================================")
 adt_url = os.environ.get("SAP_ADT_URL", "")
 if not adt_url:
-    print("  SKIPPED: SAP_ADT_URL is not set. See docs/REAL_SYSTEM.md to stand up ABAP Platform Trial.")
+    print("  SKIPPED: SAP_ADT_URL is not set (no ABAP system available until SAP trials return in 2027).")
 else:
     verify_ssl = os.environ.get("SAP_ADT_VERIFY_SSL", "true").lower() not in ("0", "false", "no")
     adt = HttpAdtBackend(
@@ -126,4 +127,37 @@ else:
     print(f"  ADT discovery health: {health}")
     hits = adt.search_objects("Z*", object_type="CLAS")
     print(f"  ADT quickSearch Z* classes: {len(hits)} found")
+
+print("")
+print("========================================================================")
+print("STEP 5: REAL ABAP CLOUD CODEGEN + CLEAN CORE STATIC LINT (NOT COMPILED)")
+print("========================================================================")
+if provider is None:
+    print("  SKIPPED (bring your own LLM key: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or SAPCC_LLM_BASE_URL).")
+else:
+    codegen_item = {
+        "object": "DDLS:ZI_PAYMENT_TERM_EXT",
+        "object_type": "DDLS",
+        "object_name": "ZI_PAYMENT_TERM_EXT",
+        "classification": "extension",
+        "requirement": (
+            "Create ABAP Cloud CDS view entity ZI_PAYMENT_TERM_EXT exposing payment term Z060 "
+            "net payment days using only C1-released CDS views (e.g. I_PaymentTerms / I_PaymentTermsText) "
+            "plus an ABAP Unit test class ZCL_TEST_PAYMENT_TERM_EXT."
+        ),
+    }
+    art = generate_abap_code(provider, codegen_item, allowed_namespaces=("Z", "Y"))
+    lint = art["static_lint"]
+    print(f"  Provider: {art['provider']} ({art['model']})")
+    print(f"  Object: {art['object_type']}:{art['object_name']} | Unit test: {art['unit_test_class_name']}")
+    print(f"  Released APIs used: {art['released_apis_used']}")
+    print(f"  Static lint: passed={lint['passed']} | compiled={lint['compiled']} | findings={lint['finding_count']}")
+    print(f"  Note: {lint['note']}")
+    if lint["findings"]:
+        for finding in lint["findings"]:
+            print(f"    - [{finding['rule']}] {finding['message']}")
+    print("  --- Generated ABAP Cloud Source (NOT COMPILED) ---")
+    print(art["source"])
+    print("  --- Generated ABAP Unit Test Class (NOT COMPILED) ---")
+    print(art["unit_test_source"])
 PY
