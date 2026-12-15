@@ -21,11 +21,16 @@ from sap_cc_agent.llm.codegen import (
     lint_abap_cloud_source,
 )
 from sap_cc_agent.llm.provider import (
+    DEFAULT_CODEGEN_MAX_TOKENS,
+    DEFAULT_MAX_TOKENS,
+    AnthropicProvider,
     BedrockProvider,
     GeminiProvider,
     LlmConfigError,
     LlmProvider,
+    LlmResponseError,
     OpenAICompatibleProvider,
+    OpenAIProvider,
     build_llm_provider,
     detect_llm_provider,
 )
@@ -50,8 +55,17 @@ class _SequenceProvider(LlmProvider):
         schema: dict[str, Any],
         images: list[tuple[str, bytes]] | None = None,
         provenance: str = "sap_data",
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
-        self.calls.append({"system": system_prompt, "payload": user_payload, "schema": schema, "provenance": provenance})
+        self.calls.append(
+            {
+                "system": system_prompt,
+                "payload": user_payload,
+                "schema": schema,
+                "provenance": provenance,
+                "max_tokens": max_tokens,
+            }
+        )
         if not self._responses:
             raise AssertionError("No more stub responses")
         return self._responses.pop(0)
@@ -400,3 +414,348 @@ def test_write_test_fix_loop_passes_after_atc_revision_and_stops_at_max(tmp_path
     assert fail_res["iterations_used"] == 2
     assert fail_res["transport_released"] is False
     assert len(fail_res["remaining_findings"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Configurable max_tokens, truncation errors & PR #8 review regression tests
+# ---------------------------------------------------------------------------
+
+def test_max_tokens_all_providers_truncation_and_policy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SAPCC_LLM_MAX_TOKENS", raising=False)
+    schema = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+
+    # 1. Anthropic: default 4096, per-call 8192 for codegen, and clear truncation error on stop_reason=max_tokens.
+    anth_seen: list[dict[str, Any]] = []
+    anth_mode = {"truncate": False}
+
+    class _AnthropicHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            anth_seen.append(json.loads(self.rfile.read(length).decode("utf-8")))
+            resp = (
+                {"stop_reason": "max_tokens", "content": [{"type": "text", "text": '{"ok": tr'}]}
+                if anth_mode["truncate"]
+                else {"stop_reason": "end_turn", "content": [{"type": "text", "text": '{"ok": true}'}]}
+            )
+            payload = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    anth_srv, base = _start_local_http(_AnthropicHandler)
+    try:
+        ap = AnthropicProvider(api_key="test-key", base_url=base)
+        assert ap.complete_json(system_prompt="s", user_payload={}, schema=schema) == {"ok": True}
+        assert anth_seen[-1]["max_tokens"] == DEFAULT_MAX_TOKENS
+
+        assert ap.complete_json(
+            system_prompt="s", user_payload={}, schema=schema, max_tokens=DEFAULT_CODEGEN_MAX_TOKENS
+        ) == {"ok": True}
+        assert anth_seen[-1]["max_tokens"] == 8192
+
+        anth_mode["truncate"] = True
+        with pytest.raises(LlmResponseError, match="SAPCC_LLM_MAX_TOKENS") as exc_info:
+            ap.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192)
+        assert "malformed JSON" not in str(exc_info.value)
+        assert "max_tokens=8192" in str(exc_info.value)
+    finally:
+        anth_srv.shutdown()
+        anth_srv.server_close()
+
+    # 2. OpenAI: uses max_completion_tokens & detects finish_reason=length.
+    oai_seen: list[dict[str, Any]] = []
+    oai_mode = {"truncate": False}
+
+    class _OpenAIHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            oai_seen.append(json.loads(self.rfile.read(length).decode("utf-8")))
+            resp = (
+                {"choices": [{"finish_reason": "length", "message": {"content": '{"ok":'}}]}
+                if oai_mode["truncate"]
+                else {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]}
+            )
+            payload = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    oai_srv, oai_base = _start_local_http(_OpenAIHandler)
+    try:
+        op = OpenAIProvider(api_key="test-key", base_url=oai_base)
+        assert op.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192) == {"ok": True}
+        assert oai_seen[-1]["max_completion_tokens"] == 8192
+
+        oai_mode["truncate"] = True
+        with pytest.raises(LlmResponseError, match="SAPCC_LLM_MAX_TOKENS"):
+            op.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192)
+
+        # OpenAI-compatible uses max_tokens & detects finish_reason=length.
+        oai_mode["truncate"] = False
+        cp = OpenAICompatibleProvider(base_url=oai_base, api_key="k", model="local-m")
+        assert cp.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192) == {"ok": True}
+        assert oai_seen[-1]["max_tokens"] == 8192
+        oai_mode["truncate"] = True
+        with pytest.raises(LlmResponseError, match="SAPCC_LLM_MAX_TOKENS"):
+            cp.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192)
+    finally:
+        oai_srv.shutdown()
+        oai_srv.server_close()
+
+    # 3. Gemini: generationConfig.maxOutputTokens & finishReason=MAX_TOKENS.
+    gem_seen: list[dict[str, Any]] = []
+    gem_mode = {"truncate": False}
+
+    class _GemHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            gem_seen.append(json.loads(self.rfile.read(length).decode("utf-8")))
+            resp = (
+                {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": '{"ok":'}]}}]}
+                if gem_mode["truncate"]
+                else {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"ok": true}'}]}}]}
+            )
+            payload = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    gem_srv, gem_base = _start_local_http(_GemHandler)
+    try:
+        gp = GeminiProvider(api_key="test-key", base_url=gem_base)
+        assert gp.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192) == {"ok": True}
+        assert gem_seen[-1]["generationConfig"]["maxOutputTokens"] == 8192
+        gem_mode["truncate"] = True
+        with pytest.raises(LlmResponseError, match="SAPCC_LLM_MAX_TOKENS"):
+            gp.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192)
+    finally:
+        gem_srv.shutdown()
+        gem_srv.server_close()
+
+    # 4. Bedrock: inferenceConfig.maxTokens & stopReason=max_tokens.
+    bed_seen: list[dict[str, Any]] = []
+
+    class _TruncBedrockClient:
+        def __init__(self, truncate: bool) -> None:
+            self.truncate = truncate
+
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            bed_seen.append(kwargs)
+            return {
+                "stopReason": "max_tokens" if self.truncate else "end_turn",
+                "output": {"message": {"content": [{"text": '{"ok": true}'}]}},
+            }
+
+    bp_ok = BedrockProvider(model="m", region="us-east-1", client=_TruncBedrockClient(False))
+    assert bp_ok.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192) == {"ok": True}
+    assert bed_seen[-1]["inferenceConfig"]["maxTokens"] == 8192
+    bp_trunc = BedrockProvider(model="m", region="us-east-1", client=_TruncBedrockClient(True))
+    with pytest.raises(LlmResponseError, match="SAPCC_LLM_MAX_TOKENS"):
+        bp_trunc.complete_json(system_prompt="s", user_payload={}, schema=schema, max_tokens=8192)
+
+    # 5. Policy [llm] max_tokens + SAPCC_LLM_MAX_TOKENS env override + codegen default 8192.
+    pol_file = tmp_path / "policy.toml"
+    pol_file.write_text(
+        '[server]\nmax_mode = "change"\nbackend = "mock"\n\n[llm]\nprovider = ""\nmax_tokens = 10240\n',
+        encoding="utf-8",
+    )
+    pol = Policy.load(pol_file)
+    assert pol.llm_max_tokens == 10240
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unit-key")
+    built = build_llm_provider("anthropic", max_tokens=pol.llm_max_tokens)
+    assert isinstance(built, AnthropicProvider)
+    assert built.max_tokens == 10240
+
+    monkeypatch.setenv("SAPCC_LLM_MAX_TOKENS", "16384")
+    built_env = build_llm_provider("anthropic", max_tokens=pol.llm_max_tokens)
+    assert isinstance(built_env, AnthropicProvider)
+    assert built_env.max_tokens == 16384
+
+    seq = _SequenceProvider([_clean_cds_artifact("ZI_PAYMENT_TERM_EXT")])
+    generate_abap_code(
+        seq,
+        {"object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT", "classification": "extension"},
+    )
+    assert seq.calls[0]["max_tokens"] == DEFAULT_CODEGEN_MAX_TOKENS
+
+
+def test_azure_openai_endpoint_preserves_query_string() -> None:
+    prov = OpenAICompatibleProvider(
+        base_url="https://my-res.openai.azure.com/openai/deployments/gpt4o?api-version=2024-06-01",
+        api_key="test-key",
+        model="gpt4o",
+    )
+    assert prov._endpoint_url() == (
+        "https://my-res.openai.azure.com/openai/deployments/gpt4o/chat/completions?api-version=2024-06-01"
+    )
+
+
+def test_orchestrator_auto_detects_llm_from_blank_policy_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for var in (
+        "SAPCC_LLM_PROVIDER",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "SAPCC_LLM_BASE_URL",
+        "AWS_BEDROCK_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unit-test-key")
+
+    pol = _make_policy(tmp_path)
+    pol.llm_provider = ""
+    orch = SapOrchestrator(pol, signing_key=secrets.token_bytes(32))
+    assert orch.llm_provider is not None
+    assert orch.llm_provider.name == "anthropic"
+
+    pol_none = _make_policy(tmp_path / "none")
+    pol_none.llm_provider = "none"
+    orch_none = SapOrchestrator(pol_none, signing_key=secrets.token_bytes(32))
+    assert orch_none.llm_provider is None
+
+
+def test_offline_codegen_flag_is_authoritative_and_proposals_stay_unique(tmp_path: Path) -> None:
+    class _FailOnWriteAdt(MockAdtBackend):
+        def create_object(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("ADT create_object must not be called in offline mode")
+
+        def write_source(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("ADT write_source must not be called in offline mode")
+
+    pol = _make_policy(tmp_path)
+    key = secrets.token_bytes(32)
+    art1 = _clean_cds_artifact("ZI_PAYMENT_TERM_EXT")
+    art2 = _clean_cds_artifact("ZI_PAYMENT_TERM_EXT")
+    art2["source"] = "@EndUserText.label: 'Revision 2'\n" + art2["source"]
+    prov = _SequenceProvider([art1, art2])
+
+    orch = SapOrchestrator(pol, signing_key=key, adt_backend=_FailOnWriteAdt("S4S", "100"), llm_provider=prov)
+    orch.tool_select_sandbox("S4S", "100")
+
+    pkg_toml = (
+        '[package]\nid = "CODE-ACTIVE-1"\ntitle = "Active"\ndescription = "Active"\n'
+        'sid = "S4S"\nclient = "100"\nmax_saves = 5\nmax_commands = 100\nexpires = "2027-12-31"\n\n'
+        '[transports]\nworkbench = "S4SK900201"\n\n'
+        '[[code_objects]]\nobject_type = "DDLS"\nobject_name = "ZI_PAYMENT_TERM_EXT"\n'
+        'abap_package = "ZDEV"\naction = "upsert"\ndescription = "CDS"\n'
+    )
+    orch.tool_propose_package("active-1", pkg_toml)
+    pkg = ChangePackage.load(pol.packages_dir / "proposed" / "active-1.toml")
+    ApprovalStore(pol.state_dir, key).approve(pkg)
+    orch.tool_begin_run("CODE-ACTIVE-1")
+
+    # Even with an active run, passing offline_sandbox_sid must stay offline and never touch ADT.
+    res1 = orch.tool_code_write_test_fix(
+        {"object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT", "classification": "extension"},
+        offline_sandbox_sid="S4S",
+        offline_sandbox_client="100",
+        offline_workbench_transport="S4SK900201",
+    )
+    res2 = orch.tool_code_generate(
+        {"object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT", "classification": "extension"},
+        sandbox_sid="S4S",
+        sandbox_client="100",
+        workbench_transport="S4SK900201",
+    )
+    assert res1["compiled"] is False
+    assert res1["package"]["package"]["id"] != res2["package"]["package"]["id"]
+    assert res1["package"]["package"]["path"] != res2["package"]["package"]["path"]
+    assert res1["source_files"]["source_path"] != res2["source_files"]["source_path"]
+    assert Path(res1["source_files"]["source_path"]).read_text(encoding="utf-8") != Path(
+        res2["source_files"]["source_path"]
+    ).read_text(encoding="utf-8")
+
+
+def test_write_test_fix_executes_generated_unit_test_class_and_blocks_revoked_approval(tmp_path: Path) -> None:
+    pol = _make_policy(tmp_path, max_iterations=2)
+    key = secrets.token_bytes(32)
+    store = ApprovalStore(pol.state_dir, key)
+    art = _clean_cds_artifact("ZI_PAYMENT_TERM_EXT")
+    unit_targets: list[str] = []
+
+    class _TrackingAdt(MockAdtBackend):
+        def run_unit_tests(self, object_type: str, object_name: str) -> dict[str, Any]:
+            unit_targets.append(f"{object_type}:{object_name}")
+            return super().run_unit_tests(object_type, object_name)
+
+    adt = _TrackingAdt("S4S", "100")
+    orch = SapOrchestrator(pol, signing_key=key, adt_backend=adt, llm_provider=_SequenceProvider([art]))
+    orch.tool_select_sandbox("S4S", "100")
+
+    pkg_toml = (
+        '[package]\nid = "CODE-UNIT-1"\ntitle = "With test class"\ndescription = "Test"\n'
+        'sid = "S4S"\nclient = "100"\nmax_saves = 5\nmax_commands = 100\nexpires = "2027-12-31"\n\n'
+        '[transports]\nworkbench = "S4SK900201"\n\n'
+        '[[code_objects]]\nobject_type = "DDLS"\nobject_name = "ZI_PAYMENT_TERM_EXT"\n'
+        'abap_package = "ZDEV"\naction = "upsert"\ndescription = "CDS"\n\n'
+        '[[code_objects]]\nobject_type = "CLAS"\nobject_name = "ZCL_TEST_PAYMENT_TERM_EXT"\n'
+        'abap_package = "ZDEV"\naction = "upsert"\ndescription = "ABAP Unit"\n\n'
+        '[code_gates]\nrequire_atc = true\nmax_atc_priority = 2\nrequire_unit_tests = true\nallow_delete = false\n'
+    )
+    orch.tool_propose_package("unit-1", pkg_toml)
+    pkg = ChangePackage.load(pol.packages_dir / "proposed" / "unit-1.toml")
+    store.approve(pkg)
+    orch.tool_begin_run("CODE-UNIT-1")
+
+    res = orch.tool_code_write_test_fix(
+        {"object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT", "classification": "extension"}
+    )
+    assert res["status"] == "passed"
+    assert "CLAS:ZCL_TEST_PAYMENT_TERM_EXT" in unit_targets
+    assert res["history"][0]["unit_test_target"] == "CLAS:ZCL_TEST_PAYMENT_TERM_EXT"
+
+    # Now revoke approval between iteration 1 and iteration 2 -> must block the second SAP write.
+    class _RevokeAfterIter1Adt(MockAdtBackend):
+        def __init__(self) -> None:
+            super().__init__("S4S", "100")
+            self.write_calls = 0
+
+        def create_object(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            self.write_calls += 1
+            return super().create_object(*args, **kwargs)
+
+        def write_source(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            self.write_calls += 1
+            return super().write_source(*args, **kwargs)
+
+        def run_atc(self, object_type: str, object_name: str, variant: str = "DEFAULT") -> dict[str, Any]:
+            store2.revoke("CODE-REV-1")
+            return {"findings": [{"priority": 1, "check_id": "SLIN", "message": "Fail iter 1"}]}
+
+    pol2 = _make_policy(tmp_path / "rev", max_iterations=2)
+    store2 = ApprovalStore(pol2.state_dir, key)
+    adt2 = _RevokeAfterIter1Adt()
+    orch2 = SapOrchestrator(pol2, signing_key=key, adt_backend=adt2, llm_provider=_SequenceProvider([art, art]))
+    orch2.tool_select_sandbox("S4S", "100")
+    rev_toml = pkg_toml.replace("CODE-UNIT-1", "CODE-REV-1")
+    orch2.tool_propose_package("rev-1", rev_toml)
+    pkg2 = ChangePackage.load(pol2.packages_dir / "proposed" / "rev-1.toml")
+    store2.approve(pkg2)
+    orch2.tool_begin_run("CODE-REV-1")
+
+    with pytest.raises(PolicyViolation):
+        orch2.tool_code_write_test_fix(
+            {"object_type": "DDLS", "object_name": "ZI_PAYMENT_TERM_EXT", "classification": "extension"}
+        )
+    # Only iteration 1 wrote (main + test class = 2 creates); iteration 2 was blocked before any write.
+    assert adt2.write_calls == 2

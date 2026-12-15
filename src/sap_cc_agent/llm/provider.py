@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Protocol
@@ -20,6 +21,36 @@ DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_BEDROCK_MODEL = "us.anthropic.claude-sonnet-4-20250514-v1:0"
+DEFAULT_MAX_TOKENS = 4096
+DEFAULT_CODEGEN_MAX_TOKENS = 8192
+
+
+def _resolve_max_tokens(
+    explicit_max_tokens: int | None,
+    default: int = DEFAULT_MAX_TOKENS,
+) -> tuple[int, bool]:
+    """Resolve max output tokens with precedence: SAPCC_LLM_MAX_TOKENS env > explicit/policy > default."""
+    env_raw = os.environ.get("SAPCC_LLM_MAX_TOKENS", "").strip()
+    if env_raw:
+        try:
+            val = int(env_raw)
+        except ValueError as exc:
+            raise LlmConfigError(f"SAPCC_LLM_MAX_TOKENS must be a positive integer; got '{env_raw}'.") from exc
+        if val < 1:
+            raise LlmConfigError(f"SAPCC_LLM_MAX_TOKENS must be >= 1; got {val}.")
+        return val, True
+    if explicit_max_tokens is not None:
+        if explicit_max_tokens < 1:
+            raise LlmConfigError(f"max_tokens must be >= 1; got {explicit_max_tokens}.")
+        return int(explicit_max_tokens), True
+    return default, False
+
+
+def _truncation_error(provider_label: str, param_name: str, limit: int, stop_reason: str) -> LlmResponseError:
+    return LlmResponseError(
+        f"{provider_label} response was truncated at {param_name}={limit} ({stop_reason}). "
+        f"Increase SAPCC_LLM_MAX_TOKENS or [llm] max_tokens in policy.toml."
+    )
 
 
 class LlmConfigError(RuntimeError):
@@ -42,6 +73,7 @@ class LlmProvider(Protocol):
         schema: dict[str, Any],
         provenance: str = "sap_context",
         image_paths: list[Path] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -122,6 +154,7 @@ class AnthropicProvider:
         model: str | None = None,
         base_url: str = "https://api.anthropic.com",
         timeout_s: float = 60.0,
+        max_tokens: int | None = None,
     ):
         resolved_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY", "")
         if not resolved_key:
@@ -132,6 +165,7 @@ class AnthropicProvider:
         self.model = model or os.environ.get("SAPCC_LLM_MODEL", "") or DEFAULT_ANTHROPIC_MODEL
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.max_tokens, self._max_tokens_configured = _resolve_max_tokens(max_tokens)
 
     def complete_json(
         self,
@@ -141,7 +175,9 @@ class AnthropicProvider:
         schema: dict[str, Any],
         provenance: str = "sap_context",
         image_paths: list[Path] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        effective_max = self.max_tokens if self._max_tokens_configured else (max_tokens or self.max_tokens)
         wrapped = wrap_untrusted(user_payload, provenance=provenance)
         content_blocks: list[dict[str, Any]] = []
         for img in image_paths or []:
@@ -163,7 +199,7 @@ class AnthropicProvider:
         body = json.dumps(
             {
                 "model": self.model,
-                "max_tokens": 2048,
+                "max_tokens": effective_max,
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": content_blocks}],
             }
@@ -187,6 +223,9 @@ class AnthropicProvider:
         except urllib.error.URLError as exc:
             raise LlmResponseError(f"Anthropic network error: {exc.reason}") from exc
 
+        if raw_resp.get("stop_reason") == "max_tokens":
+            raise _truncation_error("Anthropic", "max_tokens", effective_max, "stop_reason=max_tokens")
+
         text_parts = [
             block.get("text", "")
             for block in raw_resp.get("content", [])
@@ -209,6 +248,7 @@ class OpenAIProvider:
         model: str | None = None,
         base_url: str = "https://api.openai.com",
         timeout_s: float = 60.0,
+        max_tokens: int | None = None,
     ):
         resolved_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
         if not resolved_key:
@@ -219,6 +259,7 @@ class OpenAIProvider:
         self.model = model or os.environ.get("SAPCC_LLM_MODEL", "") or DEFAULT_OPENAI_MODEL
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.max_tokens, self._max_tokens_configured = _resolve_max_tokens(max_tokens)
 
     def complete_json(
         self,
@@ -228,7 +269,9 @@ class OpenAIProvider:
         schema: dict[str, Any],
         provenance: str = "sap_context",
         image_paths: list[Path] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        effective_max = self.max_tokens if self._max_tokens_configured else (max_tokens or self.max_tokens)
         wrapped = wrap_untrusted(user_payload, provenance=provenance)
         user_content: list[dict[str, Any]] = []
         for img in image_paths or []:
@@ -250,6 +293,7 @@ class OpenAIProvider:
         body = json.dumps(
             {
                 "model": self.model,
+                "max_completion_tokens": effective_max,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": system_prompt},
@@ -276,6 +320,8 @@ class OpenAIProvider:
             raise LlmResponseError(f"OpenAI network error: {exc.reason}") from exc
 
         choices = raw_resp.get("choices") or []
+        if choices and choices[0].get("finish_reason") == "length":
+            raise _truncation_error("OpenAI", "max_completion_tokens", effective_max, "finish_reason=length")
         content = choices[0].get("message", {}).get("content", "") if choices else ""
         parsed = _extract_json_object(str(content))
         validate_json_schema(parsed, schema)
@@ -297,6 +343,7 @@ class OpenAICompatibleProvider:
         api_key: str | None = None,
         model: str | None = None,
         timeout_s: float = 60.0,
+        max_tokens: int | None = None,
     ):
         resolved_url = (base_url if base_url is not None else os.environ.get("SAPCC_LLM_BASE_URL", "")).strip()
         if not resolved_url:
@@ -313,13 +360,17 @@ class OpenAICompatibleProvider:
         self._api_key = api_key if api_key is not None else os.environ.get("SAPCC_LLM_API_KEY", "")
         self.model = resolved_model
         self.timeout_s = timeout_s
+        self.max_tokens, self._max_tokens_configured = _resolve_max_tokens(max_tokens)
 
     def _endpoint_url(self) -> str:
-        if "/chat/completions" in self.base_url:
-            return self.base_url
-        if self.base_url.endswith("/v1") or "/openai/deployments/" in self.base_url:
-            return f"{self.base_url}/chat/completions"
-        return f"{self.base_url}/v1/chat/completions"
+        parts = urllib.parse.urlsplit(self.base_url)
+        path = parts.path.rstrip("/")
+        if "/chat/completions" not in path:
+            if path.endswith("/v1") or "/openai/deployments/" in path:
+                path = f"{path}/chat/completions"
+            else:
+                path = f"{path}/v1/chat/completions"
+        return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
     def complete_json(
         self,
@@ -329,7 +380,9 @@ class OpenAICompatibleProvider:
         schema: dict[str, Any],
         provenance: str = "sap_context",
         image_paths: list[Path] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        effective_max = self.max_tokens if self._max_tokens_configured else (max_tokens or self.max_tokens)
         wrapped = wrap_untrusted(user_payload, provenance=provenance)
         instruction = (
             "Return ONLY a single valid JSON object matching this JSON schema:\n"
@@ -351,6 +404,7 @@ class OpenAICompatibleProvider:
         body = json.dumps(
             {
                 "model": self.model,
+                "max_tokens": effective_max,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_content},
@@ -375,6 +429,8 @@ class OpenAICompatibleProvider:
             raise LlmResponseError(f"OpenAI-compatible network error: {exc.reason}") from exc
 
         choices = raw_resp.get("choices") or []
+        if choices and choices[0].get("finish_reason") == "length":
+            raise _truncation_error("OpenAI-compatible", "max_tokens", effective_max, "finish_reason=length")
         content = choices[0].get("message", {}).get("content", "") if choices else ""
         parsed = _extract_json_object(str(content))
         validate_json_schema(parsed, schema)
@@ -393,6 +449,7 @@ class GeminiProvider:
         model: str | None = None,
         base_url: str = "https://generativelanguage.googleapis.com",
         timeout_s: float = 60.0,
+        max_tokens: int | None = None,
     ):
         resolved_key = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")
         if not resolved_key:
@@ -403,6 +460,7 @@ class GeminiProvider:
         self.model = model or os.environ.get("SAPCC_LLM_MODEL", "") or DEFAULT_GEMINI_MODEL
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.max_tokens, self._max_tokens_configured = _resolve_max_tokens(max_tokens)
 
     def complete_json(
         self,
@@ -412,7 +470,9 @@ class GeminiProvider:
         schema: dict[str, Any],
         provenance: str = "sap_context",
         image_paths: list[Path] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        effective_max = self.max_tokens if self._max_tokens_configured else (max_tokens or self.max_tokens)
         wrapped = wrap_untrusted(user_payload, provenance=provenance)
         parts: list[dict[str, Any]] = []
         for img in image_paths or []:
@@ -432,7 +492,10 @@ class GeminiProvider:
             {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"responseMimeType": "application/json"},
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "maxOutputTokens": effective_max,
+                },
             }
         ).encode("utf-8")
         url = f"{self.base_url}/v1beta/models/{self.model}:generateContent"
@@ -455,6 +518,8 @@ class GeminiProvider:
             raise LlmResponseError(f"Gemini network error: {exc.reason}") from exc
 
         candidates = raw_resp.get("candidates") or []
+        if candidates and candidates[0].get("finishReason") == "MAX_TOKENS":
+            raise _truncation_error("Gemini", "maxOutputTokens", effective_max, "finishReason=MAX_TOKENS")
         resp_parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
         text = "".join(str(p.get("text", "")) for p in resp_parts if isinstance(p, dict))
         parsed = _extract_json_object(text)
@@ -473,6 +538,7 @@ class BedrockProvider:
         model: str | None = None,
         region: str | None = None,
         client: Any = None,
+        max_tokens: int | None = None,
     ):
         self.model = (
             model
@@ -481,6 +547,7 @@ class BedrockProvider:
             or DEFAULT_BEDROCK_MODEL
         )
         self.region = region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "")
+        self.max_tokens, self._max_tokens_configured = _resolve_max_tokens(max_tokens)
         if client is not None:
             self._client = client
             return
@@ -504,7 +571,9 @@ class BedrockProvider:
         schema: dict[str, Any],
         provenance: str = "sap_context",
         image_paths: list[Path] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        effective_max = self.max_tokens if self._max_tokens_configured else (max_tokens or self.max_tokens)
         wrapped = wrap_untrusted(user_payload, provenance=provenance)
         content: list[dict[str, Any]] = []
         for img in image_paths or []:
@@ -526,15 +595,34 @@ class BedrockProvider:
                 modelId=self.model,
                 system=[{"text": system_prompt}],
                 messages=[{"role": "user", "content": content}],
+                inferenceConfig={"maxTokens": effective_max},
             )
         except Exception as exc:
             raise LlmResponseError(f"AWS Bedrock API error: {exc}") from exc
+
+        if resp.get("stopReason") == "max_tokens":
+            raise _truncation_error("AWS Bedrock", "maxTokens", effective_max, "stopReason=max_tokens")
 
         blocks = resp.get("output", {}).get("message", {}).get("content", [])
         text = "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and "text" in b)
         parsed = _extract_json_object(text)
         validate_json_schema(parsed, schema)
         return parsed
+
+
+def has_configured_llm_env() -> bool:
+    """Return True if any BYOK LLM provider environment variable is present."""
+    if os.environ.get("SAPCC_LLM_PROVIDER", "").strip():
+        return True
+    if any(
+        os.environ.get(var, "").strip()
+        for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "SAPCC_LLM_BASE_URL")
+    ):
+        return True
+    return bool(
+        os.environ.get("AWS_BEDROCK_MODEL", "").strip()
+        and (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION"))
+    )
 
 
 def detect_llm_provider() -> str:
@@ -557,19 +645,24 @@ def detect_llm_provider() -> str:
     return "anthropic"
 
 
-def build_llm_provider(provider_name: str | None = None, *, model: str | None = None) -> LlmProvider:
+def build_llm_provider(
+    provider_name: str | None = None,
+    *,
+    model: str | None = None,
+    max_tokens: int | None = None,
+) -> LlmProvider:
     """Instantiate the configured real LLM provider (or auto-detect from environment variables)."""
     choice = (provider_name or "").strip().lower() or detect_llm_provider()
     if choice == "anthropic":
-        return AnthropicProvider(model=model)
+        return AnthropicProvider(model=model, max_tokens=max_tokens)
     if choice == "openai":
-        return OpenAIProvider(model=model)
+        return OpenAIProvider(model=model, max_tokens=max_tokens)
     if choice in ("openai_compatible", "compatible", "ollama", "openrouter", "azure", "groq", "mistral", "vllm"):
-        return OpenAICompatibleProvider(model=model)
+        return OpenAICompatibleProvider(model=model, max_tokens=max_tokens)
     if choice in ("gemini", "google"):
-        return GeminiProvider(model=model)
+        return GeminiProvider(model=model, max_tokens=max_tokens)
     if choice in ("bedrock", "aws_bedrock"):
-        return BedrockProvider(model=model)
+        return BedrockProvider(model=model, max_tokens=max_tokens)
     raise LlmConfigError(
         f"Unsupported LLM provider '{choice}'; expected one of: "
         "anthropic, openai, openai_compatible, gemini, bedrock."
