@@ -13,13 +13,13 @@ Mocks exist **only inside unit tests**. Every product code path talks to a real 
 
 ## Real Backends (Selected in `config/policy.toml`)
 
-| Capability | Real Backend | Optional Extra | Credentials Required |
-| --- | --- | --- | --- |
-| **OData v2/v4 Config & Master-Data Replication** | `ODataConfigBackend` (`APIKey`, Basic, OAuth2 Client Credentials, CSRF, `$batch`, paging, retries, ETag/`If-Match`) | built-in | `SAP_API_KEY` (Hub sandbox) or `SAP_ODATA_USER`/`SAP_ODATA_PASSWORD` or `SAP_ODATA_CLIENT_ID`/`SAP_ODATA_CLIENT_SECRET` |
-| **ABAP Development (ADT REST)** | `HttpAdtBackend` (`/sap/bc/adt/...`: login + CSRF, lock/unlock, CLAS/PROG/DDLS/BDEF/SRVD, syntax, ATC, ABAP Unit, activate, transport assign) | built-in | `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) |
-| **SAP GUI Scripting (Windows)** | `WindowsSapGuiBackend` (`pywin32` COM against running SAP Logon, policy-guarded) | `pip install -e ".[gui]"` | Human-authenticated SAP Logon sandbox session on Windows |
-| **LLM Vision, Root-Cause & Fit-Gap** | `AnthropicProvider` (default) / `OpenAIProvider` + `ffmpeg` keyframes, strict JSON-schema validation, `untrusted_sap_data` isolation | built-in (`ffmpeg` on PATH for MP4) | `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` |
-| **Tabular ML Screening & Triage** | `TabPFNClassifier` (`sap_ml_screen_master_data`, `sap_ml_triage`) | `pip install -e ".[ml]"` | Open-source `tabpfn` (no weights vendored; see [`docs/ML.md`](docs/ML.md)) |
+| Capability | Real Backend | Optional Extra | Live Verification Status (v1.1) | Credentials Required |
+| --- | --- | --- | --- | --- |
+| **OData v2/v4 Config & Master-Data Replication** | `ODataConfigBackend` (`APIKey`, Basic, OAuth2 Client Credentials, CSRF, `$batch`, paging, retries, ETag/`If-Match`) | built-in | **Verified live** against SAP Business Accelerator Hub (`sandbox.api.sap.com`) when `SAP_API_KEY` is set | `SAP_API_KEY` (Hub sandbox) or `SAP_ODATA_USER`/`SAP_ODATA_PASSWORD` or `SAP_ODATA_CLIENT_ID`/`SAP_ODATA_CLIENT_SECRET` |
+| **LLM Vision, Root-Cause & Fit-Gap** | `AnthropicProvider` (default) / `OpenAIProvider` + `ffmpeg` keyframes, strict JSON-schema validation, `untrusted_sap_data` isolation | built-in (`ffmpeg` on PATH for MP4) | **Live-ready** with BYO provider key (`ffmpeg` keyframes verified; API calls live when key is set) | `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` |
+| **Tabular ML Screening & Triage** | `TabPFNClassifier` (`sap_ml_screen_master_data`, `sap_ml_triage`) | `pip install -e ".[ml]"` | **Live-ready** with `[ml]` extra (open-source `tabpfn`; no weights vendored; see [`docs/ML.md`](docs/ML.md)) | None (optional `[ml]` install) |
+| **ABAP Development (ADT REST)** | `HttpAdtBackend` (`/sap/bc/adt/...`: login/OAuth + CSRF, lock/unlock, CLAS/PROG/DDLS/BDEF/SRVD, syntax, ATC, ABAP Unit, activate, transport assign) | built-in | **Implemented (real BYO code), not live-verified in v1.1** — SAP discontinued the ABAP Cloud Developer Trial Docker image on 2026-11-17 and BTP trials are offline until 2027; bring your own S/4HANA or BTP ABAP sandbox | `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) |
+| **SAP GUI Scripting (Windows)** | `WindowsSapGuiBackend` (`pywin32` COM against running SAP Logon, policy-guarded) | `pip install -e ".[gui]"` | **Implemented (real BYO code), not live-verified in CI** — requires Windows + SAP Logon | Human-authenticated SAP Logon sandbox session on Windows |
 
 ## Bring Your Own Keys
 
@@ -30,7 +30,7 @@ This repository ships **zero API keys, zero default passwords, and zero shared e
 | `SAP_API_KEY` | Free SAP Business Accelerator Hub account at [api.sap.com](https://api.sap.com) -> Profile -> Show API Key | `ODataClient` raises `ODataError("SAP_API_KEY is required...")`; `scripts/real_walkthrough.sh` exits with setup instructions; `@pytest.mark.live` OData tests skip |
 | `SAP_ODATA_USER` / `SAP_ODATA_PASSWORD` | Your S/4HANA sandbox admin (Basic auth mode) | `ODataClient` raises `ODataError` |
 | `SAP_ODATA_CLIENT_ID` / `SAP_ODATA_CLIENT_SECRET` + `SAP_ODATA_TOKEN_URL` | Your SAP BTP / S/4HANA Cloud Communication Arrangement (OAuth2 mode) | `ODataClient` raises `ODataError` |
-| `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) | Local Docker SAP ABAP Platform Trial (`docker-compose.abap-trial.yml`) or BTP ABAP Environment / S/4 sandbox | `SapOrchestrator` raises `PolicyViolation("ADT_URL_MISSING")`; `@pytest.mark.live` ADT tests skip |
+| `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) | Your own S/4HANA sandbox or BTP ABAP Environment (SAP free Docker & BTP trials are offline until 2027) | `SapOrchestrator` raises `PolicyViolation("ADT_URL_MISSING")`; `@pytest.mark.live` ADT tests skip (`no ABAP system available until SAP trials return in 2027`) |
 | `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` | [console.anthropic.com](https://console.anthropic.com) or [platform.openai.com](https://platform.openai.com) | `build_llm_provider` raises `LlmConfigError`; `analyze_recording` in live mode raises `PolicyViolation("LLM_ANALYZER_NOT_CONFIGURED")` (never silently falls back to a mock) |
 
 ## Non-Negotiable Safety Controls

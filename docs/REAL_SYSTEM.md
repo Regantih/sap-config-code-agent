@@ -22,36 +22,11 @@ If a required key or credential is missing, the corresponding real backend raise
 
 ---
 
-## 2. Standing Up the Free SAP ABAP Platform Trial (Docker)
+## 2. ABAP Trial Availability Note (Dec 2026) & Connecting Your Own ABAP System
 
-### Prerequisites
-- Linux/macOS/Windows with Docker Engine (`>= 16 GB RAM`, `>= 60 GB` free disk).
-- Review SAP's Developer Trial license terms before setting `AGREE_TO_SAP_LICENSE=true`.
-
-### Start the container
-```bash
-docker compose -f docker-compose.abap-trial.yml up -d
-docker logs -f sap-abap-trial
-```
-
-Wait until the log prints `A4H started` (typically 5-10 minutes on first boot).
-
-### Verify ADT REST reachability
-```bash
-export SAP_ADT_URL="http://localhost:50000"
-export SAP_ADT_USER="DEVELOPER"
-export SAP_ADT_PASSWORD="<your-trial-password>"
-export SAP_ADT_CLIENT="001"
-export SAP_ADT_VERIFY_SSL="false"
-
-curl -i -u "$SAP_ADT_USER:$SAP_ADT_PASSWORD" \
-  "$SAP_ADT_URL/sap/bc/adt/discovery?sap-client=$SAP_ADT_CLIENT"
-```
-
-### Run live ADT integration tests
-```bash
-pytest -v -m live tests/test_live_adt.py
-```
+> **Important (2026-12-15):** SAP discontinued the free `sapse/abap-cloud-developer-trial` Docker image on **2026-11-17**, and SAP BTP free trials are offline until **2027**. Because there is no free public ABAP trial system available today, v1.1 live CI tests run against the **SAP Business Accelerator Hub OData sandbox** (`sandbox.api.sap.com`) and skip `@pytest.mark.live` ADT tests (`"no ABAP system available until SAP trials return in 2027"`).
+>
+> `HttpAdtBackend` remains **full real BYO production code** (no mocks in product paths): point `SAP_ADT_URL` + `SAP_ADT_USER`/`SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) at your company's S/4HANA sandbox or BTP ABAP Environment and run `pytest -v -m live tests/test_live_adt.py`. `docker-compose.abap-trial.yml` is kept as a reference template for organizations that mirror an internal ABAP trial image or once SAP trials resume.
 
 ---
 

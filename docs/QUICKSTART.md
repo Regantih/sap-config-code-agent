@@ -25,7 +25,7 @@ This project is strictly **bring-your-own-key**. No API keys or shared SAP endpo
 | `SAP_API_KEY` | Free account at [api.sap.com](https://api.sap.com) -> Profile -> Show API Key | Real Hub OData calls raise `ODataError("SAP_API_KEY is required...")`; `scripts/real_walkthrough.sh` exits immediately; live OData tests skip |
 | `SAP_ODATA_USER` / `SAP_ODATA_PASSWORD` | Your SAP S/4HANA sandbox admin (Basic auth) | Basic-auth OData calls raise `ODataError` |
 | `SAP_ODATA_CLIENT_ID` / `SAP_ODATA_CLIENT_SECRET` / `SAP_ODATA_TOKEN_URL` | Your SAP BTP / S/4HANA Cloud Communication Arrangement (OAuth2) | OAuth2 OData calls raise `ODataError` |
-| `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) | Free local Docker SAP ABAP Platform Trial (`docker-compose.abap-trial.yml`) or BTP ABAP / S/4 sandbox (see [`docs/REAL_SYSTEM.md`](REAL_SYSTEM.md)) | Live ADT mode raises `PolicyViolation("ADT_URL_MISSING")`; live ADT tests skip |
+| `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) | Your own S/4HANA sandbox or BTP ABAP Environment (SAP free Docker & BTP trials are offline until 2027; see [`docs/REAL_SYSTEM.md`](REAL_SYSTEM.md)) | Live ADT mode raises `PolicyViolation("ADT_URL_MISSING")`; live ADT tests skip (`no ABAP system available until SAP trials return in 2027`) |
 | `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` | [console.anthropic.com](https://console.anthropic.com) or [platform.openai.com](https://platform.openai.com) | LLM reasoning raises `LlmConfigError` (no silent mock fallback) |
 
 Never commit credentials to git or put them inside `config/policy.toml`.
