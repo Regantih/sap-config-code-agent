@@ -5,6 +5,7 @@ Uses local loopback HTTP servers and injected test doubles ONLY inside unit test
 
 from __future__ import annotations
 
+import gzip
 import http.server
 import json
 import secrets
@@ -103,25 +104,25 @@ def test_odata_client_auth_paging_csrf_etag_batch_retry_and_replication(tmp_path
                 self.wfile.write(json.dumps({"value": [{"id": "2"}]}).encode())
                 return
             if "A_BusinessPartner" in self.path:
+                payload = json.dumps(
+                    {
+                        "d": {
+                            "results": [
+                                {
+                                    "BusinessPartner": "100001",
+                                    "BusinessPartnerName": "Acme Corp",
+                                    "EmailAddress": "ceo@acmecorp.com",
+                                    "PhoneNumber": "+1-555-222-3333",
+                                }
+                            ]
+                        }
+                    }
+                ).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "gzip")
                 self.end_headers()
-                self.wfile.write(
-                    json.dumps(
-                        {
-                            "d": {
-                                "results": [
-                                    {
-                                        "BusinessPartner": "100001",
-                                        "BusinessPartnerName": "Acme Corp",
-                                        "EmailAddress": "ceo@acmecorp.com",
-                                        "PhoneNumber": "+1-555-222-3333",
-                                    }
-                                ]
-                            }
-                        }
-                    ).encode()
-                )
+                self.wfile.write(gzip.compress(payload))
                 return
             if "/Items('Z1')" in self.path:
                 self.send_response(200)

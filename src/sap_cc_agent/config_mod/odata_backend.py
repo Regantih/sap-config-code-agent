@@ -15,6 +15,7 @@ Supports:
 from __future__ import annotations
 
 import base64
+import gzip
 import http.cookiejar
 import json
 import os
@@ -23,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,19 @@ HUB_ENTITY_ENDPOINTS: dict[str, tuple[str, str]] = {
         "/s4hanacloud/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
     ),
 }
+
+
+def _decompress_body(raw: bytes, headers: dict[str, str]) -> bytes:
+    """Decompress gzip/deflate HTTP payloads (SAP API Hub sends gzip)."""
+    encoding = headers.get("content-encoding", "").lower()
+    if "gzip" in encoding or raw[:2] == b"\x1f\x8b":
+        return gzip.decompress(raw)
+    if "deflate" in encoding:
+        try:
+            return zlib.decompress(raw)
+        except zlib.error:
+            return zlib.decompress(raw, -zlib.MAX_WBITS)
+    return raw
 
 
 class ODataError(Exception):
@@ -219,9 +234,11 @@ class ODataClient:
             try:
                 with self.opener.open(req, timeout=self.config.timeout_s) as resp:
                     resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                    return resp.status, resp_headers, resp.read()
+                    return resp.status, resp_headers, _decompress_body(resp.read(), resp_headers)
             except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")[:800]
+                err_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+                err_raw = _decompress_body(exc.read(), err_headers)
+                err_body = err_raw.decode("utf-8", errors="replace")[:800]
                 if exc.code in _TRANSIENT_HTTP_CODES and attempt < self.config.max_retries:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
                     delay = float(retry_after) if (retry_after and retry_after.isdigit()) else self.config.retry_backoff_s * (2**attempt)
