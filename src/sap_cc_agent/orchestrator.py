@@ -605,13 +605,6 @@ class SapOrchestrator:
             pkg_name = filename or f"codegen-{artifact['object_name'].lower()}-{suffix}"
             safe_dir_name = pkg_name[:-5] if pkg_name.endswith(".toml") else pkg_name
             validate_safe_name(safe_dir_name)
-            gen_dir = self.policy.packages_dir / "generated" / safe_dir_name
-            os.makedirs(gen_dir, exist_ok=True)
-            src_file = gen_dir / f"{artifact['object_name'].lower()}.{artifact['object_type'].lower()}.abap"
-            test_file = gen_dir / f"{artifact['unit_test_class_name'].lower()}.clas.abap"
-            src_file.write_text(artifact["source"], encoding="utf-8")
-            test_file.write_text(artifact["unit_test_source"], encoding="utf-8")
-            source_files = {"source_path": str(src_file), "unit_test_path": str(test_file)}
             pkg_id = f"CODEGEN-{artifact['object_name']}-{suffix.upper()}"
             toml_text = self._build_offline_code_package_toml(
                 pkg_id=pkg_id,
@@ -622,6 +615,14 @@ class SapOrchestrator:
                 abap_package=abap_package,
             )
             package_result = self.tool_propose_package(pkg_name, toml_text)
+            if package_result.get("status") == "ok":
+                gen_dir = self.policy.packages_dir / "generated" / safe_dir_name
+                os.makedirs(gen_dir, exist_ok=True)
+                src_file = gen_dir / f"{artifact['object_name'].lower()}.{artifact['object_type'].lower()}.abap"
+                test_file = gen_dir / f"{artifact['unit_test_class_name'].lower()}.clas.abap"
+                src_file.write_text(artifact["source"], encoding="utf-8")
+                test_file.write_text(artifact["unit_test_source"], encoding="utf-8")
+                source_files = {"source_path": str(src_file), "unit_test_path": str(test_file)}
 
         self.audit.append(
             "code_generate",
@@ -685,6 +686,7 @@ class SapOrchestrator:
 
         sb = self._require_sandbox()
         self.policy.check_sandbox(sb["sid"], sb["client"])
+        initial_run_id = run["run_id"]
         pkg = self._active_package(run)
         if not pkg:
             raise PolicyViolation("NO_ACTIVE_PACKAGE", "Active run has no associated approved package.")
@@ -699,8 +701,25 @@ class SapOrchestrator:
 
         history: list[dict[str, Any]] = []
         created_in_adt = object_action.lower() != "create"
-        created_test_in_adt = object_action.lower() != "create"
+        created_test_in_adt: bool | None = None
         last_findings: list[dict[str, Any]] = []
+
+        def _revalidate_bound_run() -> tuple[dict[str, Any], ChangePackage]:
+            current_run = self._active_run()
+            if not current_run or current_run["run_id"] != initial_run_id:
+                raise PolicyViolation(
+                    "RUN_CHANGED",
+                    "Active run ended or was replaced during code generation; aborting SAP write.",
+                )
+            current_pkg = self._active_package(current_run)
+            if not current_pkg:
+                raise PolicyViolation("NO_ACTIVE_PACKAGE", "Active run has no associated approved package.")
+            if current_pkg.sid != sb["sid"] or current_pkg.client != sb["client"]:
+                raise PolicyViolation(
+                    "SANDBOX_MISMATCH",
+                    f"Package target {current_pkg.sid}/{current_pkg.client} does not match selected sandbox {sb['sid']}/{sb['client']}.",
+                )
+            return current_run, current_pkg
 
         for iteration in range(1, limit + 1):
             otype = artifact["object_type"]
@@ -730,13 +749,8 @@ class SapOrchestrator:
                     )
                 continue
 
-            # Re-verify active run & approval before every SAP write (blocks revoked approvals).
-            run = self._active_run()
-            if not run:
-                raise PolicyViolation("NO_ACTIVE_RUN", "Run is no longer active.")
-            pkg = self._active_package(run)
-            if not pkg:
-                raise PolicyViolation("NO_ACTIVE_PACKAGE", "Active run has no associated approved package.")
+            # Re-verify bound run, sandbox & approval before primary SAP write.
+            run, pkg = _revalidate_bound_run()
 
             # Mandatory diff review + hash-approved create/edit through CodeService.
             diff_res = self.code_svc.diff(otype, oname, source, run)
@@ -746,14 +760,27 @@ class SapOrchestrator:
             else:
                 self.code_svc.edit(otype, oname, source, run, pkg)
 
-            # Also write & check the generated ABAP Unit test class when it is a separate approved object.
+            # Also write, syntax-check, ATC-check & unit-test the generated ABAP Unit class when approved.
             separate_test_class = bool(tname and tsource.strip() and not (otype == "CLAS" and tname == oname))
-            test_class_approved = separate_test_class and any(
-                spec.object_type == "CLAS" and spec.object_name == tname for spec in pkg.code_objects
+            test_spec = (
+                next(
+                    (spec for spec in pkg.code_objects if spec.object_type == "CLAS" and spec.object_name == tname),
+                    None,
+                )
+                if separate_test_class
+                else None
             )
             test_diff_res: dict[str, Any] | None = None
             test_syn: dict[str, Any] | None = None
-            if test_class_approved:
+            test_atc: dict[str, Any] | None = None
+            test_unit: dict[str, Any] | None = None
+            if test_spec is not None:
+                # Re-verify bound run & approval again before companion SAP write.
+                run, pkg = _revalidate_bound_run()
+                if created_test_in_adt is None:
+                    created_test_in_adt = test_spec.action == "edit" or (
+                        test_spec.action != "create" and object_action.lower() != "create"
+                    )
                 test_diff_res = self.code_svc.diff("CLAS", tname, tsource, run)
                 if not created_test_in_adt:
                     self.code_svc.create(
@@ -768,12 +795,12 @@ class SapOrchestrator:
                 else:
                     self.code_svc.edit("CLAS", tname, tsource, run, pkg)
                 test_syn = self.code_svc.syntax_check("CLAS", tname, run)
+                test_atc = self.code_svc.run_atc("CLAS", tname, run, pkg)
+                test_unit = self.code_svc.run_unit_tests("CLAS", tname, run)
 
             syn = self.code_svc.syntax_check(otype, oname, run)
             atc = self.code_svc.run_atc(otype, oname, run, pkg)
-            unit_target_type = "CLAS" if test_class_approved else otype
-            unit_target_name = tname if test_class_approved else oname
-            unit = self.code_svc.run_unit_tests(unit_target_type, unit_target_name, run)
+            unit = self.code_svc.run_unit_tests(otype, oname, run)
 
             iter_findings: list[dict[str, Any]] = []
             if not syn.get("passed"):
@@ -787,39 +814,51 @@ class SapOrchestrator:
             if not atc.get("passed"):
                 atc_data = atc.get("details", {}).get("data", {})
                 for f in atc_data.get("findings", []) if isinstance(atc_data, dict) else []:
-                    iter_findings.append({"gate": "atc", "detail": f})
-            unit_data = unit.get("details", {}).get("data", {})
-            unit_passed_count = int(unit_data.get("passed_count", 0)) if isinstance(unit_data, dict) else 0
-            unit_failures = unit_data.get("failures", []) if isinstance(unit_data, dict) else []
+                    iter_findings.append({"gate": "atc", "object": f"{otype}:{oname}", "detail": f})
+            if test_atc is not None and not test_atc.get("passed"):
+                tatc_data = test_atc.get("details", {}).get("data", {})
+                for f in tatc_data.get("findings", []) if isinstance(tatc_data, dict) else []:
+                    iter_findings.append({"gate": "atc", "object": f"CLAS:{tname}", "detail": f})
+
+            primary_unit_data = unit.get("details", {}).get("data", {})
+            primary_passed_count = int(primary_unit_data.get("passed_count", 0)) if isinstance(primary_unit_data, dict) else 0
             if not unit.get("passed"):
-                for u in unit_failures:
-                    iter_findings.append({"gate": "abap_unit", "detail": u})
-            elif pkg.require_unit_tests and unit_passed_count < 1:
+                for u in (primary_unit_data.get("failures", []) if isinstance(primary_unit_data, dict) else []):
+                    iter_findings.append({"gate": "abap_unit", "object": f"{otype}:{oname}", "detail": u})
+
+            companion_passed_count = 0
+            if test_unit is not None:
+                comp_data = test_unit.get("details", {}).get("data", {})
+                companion_passed_count = int(comp_data.get("passed_count", 0)) if isinstance(comp_data, dict) else 0
+                if not test_unit.get("passed"):
+                    for u in (comp_data.get("failures", []) if isinstance(comp_data, dict) else []):
+                        iter_findings.append({"gate": "abap_unit", "object": f"CLAS:{tname}", "detail": u})
+
+            total_unit_passed = primary_passed_count + companion_passed_count
+            unit_gate_ok = bool(unit.get("passed")) and (test_unit is None or bool(test_unit.get("passed")))
+            if unit_gate_ok and pkg.require_unit_tests and total_unit_passed < 1:
+                unit_gate_ok = False
                 iter_findings.append(
                     {
                         "gate": "abap_unit",
-                        "detail": f"0 ABAP Unit test methods executed for {unit_target_type}:{unit_target_name}; at least 1 passing test is required.",
+                        "detail": f"0 ABAP Unit test methods executed for {otype}:{oname}; at least 1 passing test is required.",
                     }
                 )
 
-            all_passed = (
-                bool(syn.get("passed"))
-                and (test_syn is None or bool(test_syn.get("passed")))
-                and bool(atc.get("passed"))
-                and bool(unit.get("passed"))
-                and (not pkg.require_unit_tests or unit_passed_count >= 1)
-            )
+            syntax_gate_ok = bool(syn.get("passed")) and (test_syn is None or bool(test_syn.get("passed")))
+            atc_gate_ok = bool(atc.get("passed")) and (test_atc is None or bool(test_atc.get("passed")))
+            all_passed = syntax_gate_ok and atc_gate_ok and unit_gate_ok
             history.append(
                 {
                     "iteration": iteration,
                     "stage": "adt_gates",
                     "diff_source_hash": diff_res.get("source_hash", ""),
                     "test_diff_source_hash": test_diff_res.get("source_hash", "") if test_diff_res else "",
-                    "unit_test_target": f"{unit_target_type}:{unit_target_name}",
-                    "unit_passed_count": unit_passed_count,
-                    "syntax_passed": bool(syn.get("passed")) and (test_syn is None or bool(test_syn.get("passed"))),
-                    "atc_passed": bool(atc.get("passed")),
-                    "unit_passed": bool(unit.get("passed")) and (not pkg.require_unit_tests or unit_passed_count >= 1),
+                    "unit_test_target": f"CLAS:{tname}" if test_spec is not None else f"{otype}:{oname}",
+                    "unit_passed_count": total_unit_passed,
+                    "syntax_passed": syntax_gate_ok,
+                    "atc_passed": atc_gate_ok,
+                    "unit_passed": unit_gate_ok,
                     "passed": all_passed,
                     "findings": iter_findings,
                 }
