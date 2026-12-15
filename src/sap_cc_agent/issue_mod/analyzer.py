@@ -13,7 +13,7 @@ class SampledFrame:
     timestamp_s: float
     tcode: str
     screen_title: str
-    fields: dict[str, str] = field(default_factory=dict)
+    fields: dict[str, str] = field(default_factory=lambda: {})
     statusbar: dict[str, str] = field(default_factory=dict)
     dump_id: str | None = None
 

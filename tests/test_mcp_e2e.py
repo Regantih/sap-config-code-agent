@@ -23,7 +23,12 @@ def test_mcp_stdio_initialize_list_and_call(tmp_path: Path):
     server = McpStdioServer(SapOrchestrator(pol, signing_key=secrets.token_bytes(32)))
 
     requests = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sap_select_sandbox", "arguments": {"sid": "S4S", "client": "100"}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sap_status", "arguments": {}}},

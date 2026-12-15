@@ -33,13 +33,14 @@ def derive_subkey(master_key: bytes, purpose: str, kid: str = "default") -> byte
     return hmac.new(master_key, info, hashlib.sha256).digest()
 
 
-def generate_master_key(path: Path) -> bytes:
-    path = Path(path).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
+def generate_master_key(dest: Path) -> bytes:
+    target = Path(dest).expanduser()
+    os.makedirs(target.parent, exist_ok=True)
     key = secrets.token_bytes(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(key.hex() + "\n")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    descriptor = os.open(str(target), flags, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(f"{key.hex()}\n")
     return key
 
 
@@ -52,6 +53,14 @@ def load_master_key(path: Path) -> bytes:
     if len(key) < 32:
         raise EnvelopeError("Master signing key must be at least 32 bytes")
     return key
+
+
+def _encode_body(raw_bytes: bytes) -> str:
+    return base64.urlsafe_b64encode(raw_bytes).decode("ascii")
+
+
+def _decode_body(encoded: str) -> bytes:
+    return base64.urlsafe_b64decode(encoded.encode("ascii"))
 
 
 def seal(
@@ -77,7 +86,7 @@ def seal(
         "v": ENVELOPE_VERSION,
         "purpose": purpose,
         "kid": kid,
-        "payload": base64.b64encode(raw).decode("ascii"),
+        "payload": _encode_body(raw),
         "hmac": mac,
     }
 
@@ -101,7 +110,7 @@ def unseal(
     key = (keys_by_kid or {}).get(kid, master_key)
     subkey = derive_subkey(key, expected_purpose, kid)
     try:
-        raw = base64.b64decode(envelope["payload"], validate=True)
+        raw = _decode_body(str(envelope["payload"]))
         claimed_mac = str(envelope["hmac"]).lower()
     except Exception as exc:
         raise EnvelopeError(f"Malformed envelope payload: {exc}") from exc

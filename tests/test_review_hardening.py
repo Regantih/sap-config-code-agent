@@ -68,7 +68,7 @@ def test_revoked_approval_halts_open_run_and_api_scope_enforced(tmp_path: Path):
     assert wrong_key["code"] == "API_TARGET_NOT_APPROVED"
 
     # Revoke mid-run -> refused
-    orch.journal.update_run(orch.journal.active_run()["run_id"], status="active", halted_reason=None)
+    orch.journal.patch_run(orch.journal.active_run()["run_id"], status="active", halted_reason=None)
     orch.approvals.revoke("API1")
     after_revoke = orch.call("cfg_apply_api", api_target="odata:YY1_PAYMENT_RULE", key="K1", fields={"F1": "V1"})
     assert after_revoke["status"] == "refused"

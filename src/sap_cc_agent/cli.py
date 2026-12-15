@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "init-key":
         if policy.key_file.exists():
-            print(f"Key already exists: {policy.key_file}")
+            print(f"Signing key file already present at {policy.key_file}")
             return 1
         generate_master_key(policy.key_file)
         print(f"Generated signing key: {policy.key_file} (0600)")
@@ -67,7 +67,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "approve":
         pkg = ChangePackage.load(Path(args.package))
-        print(json.dumps(pkg.summary(), indent=2, ensure_ascii=False))
+        rendered = json.dumps(pkg.summary(), indent=2, ensure_ascii=False)
+        print(rendered)
         print(f"\nPackage {pkg.id} | Sandbox {pkg.sid}/{pkg.client} | SHA-256 {pkg.sha256}")
         if args.yes_demo_hash:
             if policy.backend != "mock":
@@ -87,23 +88,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "revoke":
-        ok = ApprovalStore(policy.state_dir, key).revoke(args.package_id)
+        removed = ApprovalStore(policy.state_dir, key).revoke(args.package_id)
         AuditLog(policy.state_dir / "audit" / "audit.jsonl", key).append(
             "package_revoked", package_id=args.package_id
         )
-        print("Revoked." if ok else "No approval found.")
-        return 0 if ok else 1
+        print(f"Approval removed for {args.package_id}." if removed else f"No active approval for {args.package_id}.")
+        return 0 if removed else 1
 
     if args.cmd == "clear-halt":
-        journal = Journal(policy.state_dir / "journal.sqlite")
+        journal = Journal(policy.state_dir / "execution_journal.db")
         run = journal.run(args.run_id)
-        if not run or run["status"] != "halted":
-            print("Run is not halted.")
+        if run is None or run.get("status") != "halted":
+            print(f"Run {args.run_id} is not in halted state.")
             return 1
-        print(f"Halt reason: {run['halted_reason']}")
+        print(f"Recorded halt cause: {run['halted_reason']}")
         if not _confirm_interactive("Type RESUME after verifying SAP state: ", "RESUME"):
             return 1
-        journal.update_run(args.run_id, status="active", halted_reason=None)
+        journal.patch_run(args.run_id, status="active", halted_reason=None)
         AuditLog(policy.state_dir / "audit" / "audit.jsonl", key).append(
             "halt_cleared", run_id=args.run_id, note=args.note
         )
@@ -116,8 +117,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 2
 
     if args.cmd == "runs":
-        for run in Journal(policy.state_dir / "journal.sqlite").list_runs():
-            print(f"{run['run_id']}  {run['status']:<10} {run['package_id']}  saves={run['saves']}")
+        for item in Journal(policy.state_dir / "execution_journal.db").list_runs():
+            print(
+                f"{item['run_id']} | status={item['status']:<10} | pkg={item['package_id']} | saves={item['saves']}"
+            )
         return 0
 
     return 1

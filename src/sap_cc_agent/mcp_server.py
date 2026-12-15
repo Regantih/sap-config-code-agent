@@ -15,7 +15,12 @@ B = {"type": "boolean"}
 
 
 def _schema(props: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
-    return {"type": "object", "properties": props, "required": required or [], "additionalProperties": False}
+    return {
+        "type": "object",
+        "properties": props,
+        "required": list(required) if required else [],
+        "additionalProperties": False,
+    }
 
 
 TOOL_REGISTRY: dict[str, tuple[str, dict[str, Any]]] = {
@@ -117,8 +122,11 @@ class McpStdioServer:
         if short not in TOOL_REGISTRY:
             return {"content": [{"type": "text", "text": f"Unknown tool: {full_name}"}], "isError": True}
         schema = TOOL_REGISTRY[short][1]
-        missing = [r for r in schema.get("required", []) if r not in args]
-        unknown = [k for k in args if k not in schema["properties"]]
+        required_keys = set(schema.get("required", ()))
+        allowed_keys = set(schema["properties"])
+        provided_keys = set(args)
+        missing = sorted(required_keys - provided_keys)
+        unknown = sorted(provided_keys - allowed_keys)
         if missing or unknown:
             return {
                 "content": [{"type": "text", "text": f"Invalid arguments: missing={missing} unknown={unknown}"}],
@@ -128,7 +136,10 @@ class McpStdioServer:
             result = self.orchestrator.call(short, **args)
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
-            result = {"status": "error", "error": {"code": type(exc).__name__, "message": str(exc)}}
+            result = {
+                "status": "error",
+                "error": {"code": exc.__class__.__name__, "message": str(exc)},
+            }
         is_error = result.get("status") in ("error", "refused", "invalid")
         return {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)}],
@@ -136,10 +147,10 @@ class McpStdioServer:
             "isError": is_error,
         }
 
-    def serve(self, stdin=None, stdout=None) -> None:
-        stdin = stdin or sys.stdin
-        stdout = stdout or sys.stdout
-        for line in stdin:
+    def serve(self, *, stdin: Any = None, stdout: Any = None) -> None:
+        in_stream = stdin if stdin is not None else sys.stdin
+        out_stream = stdout if stdout is not None else sys.stdout
+        for line in in_stream:
             stripped = line.strip()
             if not stripped:
                 continue
@@ -164,5 +175,6 @@ class McpStdioServer:
                 else:
                     reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
             if reply is not None:
-                stdout.write(json.dumps(reply, ensure_ascii=False, default=str) + "\n")
-                stdout.flush()
+                encoded = json.dumps(reply, ensure_ascii=False, default=str)
+                out_stream.write(f"{encoded}\n")
+                out_stream.flush()

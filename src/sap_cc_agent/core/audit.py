@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +16,11 @@ GENESIS_HASH = "0" * 64
 
 
 class AuditLog:
-    """Append-only audit chain where every entry is linked by prev_hash and authenticated by HMAC."""
+    """Append-only audit chain where every entry is linked by prev_mac and authenticated by HMAC."""
 
-    def __init__(self, path: Path, signing_key: bytes):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, log_path: Path, signing_key: bytes):
+        self.path = Path(log_path)
+        os.makedirs(self.path.parent, exist_ok=True)
         self.lock_path = self.path.with_suffix(".lock")
         self._audit_key = derive_subkey(signing_key, "audit")
 
@@ -52,9 +53,10 @@ class AuditLog:
                 **data,
             }
             entry["mac"] = self._compute_mac(entry)
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-                fh.flush()
+            serialized = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+            with self.path.open(mode="a", encoding="utf-8") as writer:
+                writer.write(f"{serialized}\n")
+                writer.flush()
             return entry
 
     def entries(self, run_id: str | None = None) -> list[dict[str, Any]]:

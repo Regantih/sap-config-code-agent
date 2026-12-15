@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -140,8 +141,9 @@ class IssueToFixService:
             ]
         toml_text = "\n".join(lines)
         target = self.policy.packages_dir / "proposed" / f"md-{issue_id.lower()}.toml"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(toml_text, encoding="utf-8")
+        os.makedirs(target.parent, exist_ok=True)
+        with target.open("w", encoding="utf-8") as fh:
+            fh.write(toml_text)
         issue["master_data_package"] = {"id": pkg_id, "path": str(target)}
         self._save_issue(issue)
         self.audit.append("issue_master_data_proposed", issue_id=issue_id, package_id=pkg_id, path=str(target))
@@ -179,7 +181,7 @@ class IssueToFixService:
         for obj in issue.get("suspected_objects", []):
             if obj.get("kind") == "config":
                 tcode = obj.get("transaction", "OBB8")
-                self.policy.check_transaction(tcode, None)
+                self.policy.check_transaction(tcode)
                 self.config_backend.start_transaction(tcode, allow_leave=True)
                 screen = self.config_backend.read_screen()
                 if obj.get("key") not in screen.get("entries", {}):
@@ -247,7 +249,7 @@ class IssueToFixService:
         for obj in issue.get("suspected_objects", []):
             if obj.get("kind") == "config":
                 tcode = obj.get("transaction", "OBB8")
-                self.policy.check_transaction(tcode, None)
+                self.policy.check_transaction(tcode)
                 self.config_backend.start_transaction(tcode, allow_leave=True)
                 entries = self.config_backend.read_screen().get("entries", {})
                 row = entries.get(obj.get("key"))
@@ -276,13 +278,16 @@ class IssueToFixService:
         issue["regression_passed"] = passed
         issue["regression_checks"] = checks
         self._save_issue(issue)
-        self.journal.add_verification(run["run_id"] if run else None, f"regression:{issue_id}", passed, {"checks": checks})
+        self.journal.save_verification(
+            run_id=run["run_id"] if run else None,
+            label=f"regression:{issue_id}",
+            passed=passed,
+            details={"checks": checks},
+        )
         self.audit.append("issue_regression_verified", run_id=run["run_id"] if run else None, issue_id=issue_id, passed=passed)
         return {"status": "ok", "issue_id": issue_id, "regression_passed": passed, "checks": checks}
 
-    # ==================================================================
-    # Request-to-Build front door (work_type = "build")
-    # ==================================================================
+    # --- Request-to-Build front door (work_type = "build") ---
     def intake_request(
         self,
         title: str,

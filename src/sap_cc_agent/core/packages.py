@@ -21,6 +21,9 @@ from .policy import (
     normalize_field_name,
 )
 
+APPROVAL_STORE_FILENAME = "human_approvals.json"
+APPROVAL_LOCK_FILENAME = "human_approvals.lock"
+
 
 @dataclass
 class ConfigChange:
@@ -30,7 +33,7 @@ class ConfigChange:
     transaction: str = ""
     api_target: str = ""
     description: str = ""
-    fields: dict[str, str] = field(default_factory=dict)
+    fields: dict[str, str] = field(default_factory=lambda: {})
     checkboxes: dict[str, bool] = field(default_factory=dict)
     verify: dict[str, Any] = field(default_factory=dict)
 
@@ -40,7 +43,7 @@ class CodeObjectSpec:
     object_type: str
     object_name: str
     abap_package: str
-    action: str = "edit"  # create | edit
+    action: str = "edit"  # create | edit | upsert
     description: str = ""
 
 
@@ -59,7 +62,7 @@ class ChangePackage:
     workbench_transport: str | None = None
     max_saves: int = 1
     max_commands: int = 300
-    extra_values: list[str] = field(default_factory=list)
+    extra_values: list[str] = field(default_factory=lambda: [])
     config_changes: list[ConfigChange] = field(default_factory=list)
     code_objects: list[CodeObjectSpec] = field(default_factory=list)
     allow_delete: bool = False
@@ -68,15 +71,15 @@ class ChangePackage:
     max_atc_priority: int = 2
     require_unit_tests: bool = True
     decisions: list[dict[str, Any]] = field(default_factory=list)
-    stop_conditions: list[str] = field(default_factory=list)
+    stop_conditions: list[str] = field(default_factory=lambda: [])
 
     @classmethod
     def load(cls, path: Path) -> ChangePackage:
-        raw = Path(path).read_bytes()
-        data = tomllib.loads(raw.decode("utf-8"))
-        pkg = data.get("package", {})
-        transports = data.get("transports", {})
-        gates = data.get("code_gates", {})
+        raw_bytes = Path(path).read_bytes()
+        parsed = tomllib.loads(raw_bytes.decode(encoding="utf-8"))
+        pkg = parsed.get("package", {})
+        transports = parsed.get("transports", {})
+        gates = parsed.get("code_gates", {})
 
         cfg_changes = [
             ConfigChange(
@@ -90,7 +93,7 @@ class ChangePackage:
                 checkboxes={str(k).upper(): bool(v) for k, v in c.get("checkboxes", {}).items()},
                 verify=dict(c.get("verify", {})),
             )
-            for idx, c in enumerate(data.get("config_changes", []))
+            for idx, c in enumerate(parsed.get("config_changes", []))
         ]
 
         code_objs = [
@@ -101,13 +104,18 @@ class ChangePackage:
                 action=str(o.get("action", "edit")).lower(),
                 description=str(o.get("description", "")),
             )
-            for o in data.get("code_objects", [])
+            for o in parsed.get("code_objects", [])
         ]
 
         deletions = [
             f"{str(d['object_type']).upper()}:{str(d['object_name']).upper()}"
-            for d in data.get("code_deletions", [])
+            for d in parsed.get("code_deletions", [])
         ]
+
+        raw_expiry = pkg.get("expires")
+        expiry_iso = str(raw_expiry) if raw_expiry is not None else None
+        values_section = parsed.get("values", {})
+        allowed_extras = [str(item) for item in values_section.get("allowed", [])]
 
         obj = cls(
             id=str(pkg["id"]),
@@ -115,13 +123,13 @@ class ChangePackage:
             description=str(pkg.get("description", "")),
             sid=str(pkg["sid"]).upper(),
             client=str(pkg["client"]).zfill(3),
-            expires=str(pkg["expires"]) if "expires" in pkg else None,
+            expires=expiry_iso,
             transactions=[str(t).upper() for t in pkg.get("transactions", [])],
             customizing_transport=transports.get("customizing"),
             workbench_transport=transports.get("workbench"),
             max_saves=int(pkg.get("max_saves", 1)),
             max_commands=int(pkg.get("max_commands", 300)),
-            extra_values=[str(v) for v in data.get("values", {}).get("allowed", [])],
+            extra_values=allowed_extras,
             config_changes=cfg_changes,
             code_objects=code_objs,
             allow_delete=bool(gates.get("allow_delete", False)),
@@ -129,10 +137,10 @@ class ChangePackage:
             require_atc=bool(gates.get("require_atc", True)),
             max_atc_priority=int(gates.get("max_atc_priority", 2)),
             require_unit_tests=bool(gates.get("require_unit_tests", True)),
-            decisions=list(data.get("decisions", [])),
-            stop_conditions=list(data.get("stop_conditions", {}).get("conditions", [])),
+            decisions=list(parsed.get("decisions", [])),
+            stop_conditions=list(parsed.get("stop_conditions", {}).get("conditions", [])),
             path=Path(path),
-            sha256=hashlib.sha256(raw).hexdigest(),
+            sha256=hashlib.sha256(raw_bytes).hexdigest(),
         )
         obj.validate()
         return obj
@@ -156,8 +164,11 @@ class ChangePackage:
         if self.code_deletions and not self.allow_delete:
             raise ValueError("code_deletions requires code_gates.allow_delete = true.")
 
-    def is_expired(self, today: date | None = None) -> bool:
-        return bool(self.expires) and (today or date.today()) > date.fromisoformat(self.expires)
+    def has_expired(self, reference_date: date | None = None) -> bool:
+        if not self.expires:
+            return False
+        current = reference_date if reference_date is not None else date.today()
+        return current > date.fromisoformat(self.expires)
 
     def check_field_value(self, control_or_field: str, value: str, *, change_id: str | None = None) -> None:
         """Strictly bind text/dropdown/cell values to the specific field/column declared in the package."""
@@ -181,7 +192,6 @@ class ChangePackage:
                     halt=True,
                 )
             return
-        # Selection/search fields not bound to a specific change field may only use explicit extra_values.
         if value not in set(self.extra_values):
             raise PolicyViolation(
                 "VALUE_NOT_APPROVED",
@@ -259,7 +269,7 @@ class ChangePackage:
                 "require_unit_tests": self.require_unit_tests,
             },
             "decisions": self.decisions,
-            "stop_conditions": self.stop_conditions,
+            "stop_conditions": list(self.stop_conditions),
         }
 
 
@@ -267,23 +277,25 @@ class ApprovalStore:
     """File-locked, HMAC-signed human approval store living outside the agent workspace."""
 
     def __init__(self, state_dir: Path, signing_key: bytes):
-        self.path = Path(state_dir) / "approvals.json"
-        self.lock_path = Path(state_dir) / "approvals.lock"
+        root = Path(state_dir)
+        self.store_path = root / APPROVAL_STORE_FILENAME
+        self.lock_path = root / APPROVAL_LOCK_FILENAME
         self.signing_key = signing_key
 
     def _read_raw(self) -> dict[str, Any]:
-        if not self.path.exists():
+        if not self.store_path.exists():
             return {}
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        content = self.store_path.read_text(encoding="utf-8")
+        return json.loads(content)
 
     def _write_raw(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        os.makedirs(self.store_path.parent, exist_ok=True)
+        tmp = self.store_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        os.replace(tmp, self.store_path)
 
     def approve(self, pkg: ChangePackage, note: str = "") -> dict[str, Any]:
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        os.makedirs(self.lock_path.parent, exist_ok=True)
         with self.lock_path.open("a+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             data = self._read_raw()
@@ -299,18 +311,18 @@ class ApprovalStore:
             self._write_raw(data)
             return record
 
-    def revoke(self, package_id: str) -> bool:
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+    def revoke(self, pkg_id: str) -> bool:
+        os.makedirs(self.lock_path.parent, exist_ok=True)
         with self.lock_path.open("a+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             data = self._read_raw()
-            removed = data.pop(package_id, None) is not None
+            removed = data.pop(pkg_id, None) is not None
             if removed:
                 self._write_raw(data)
             return removed
 
-    def get(self, package_id: str) -> dict[str, Any] | None:
-        env = self._read_raw().get(package_id)
+    def get(self, pkg_id: str) -> dict[str, Any] | None:
+        env = self._read_raw().get(pkg_id)
         if not env:
             return None
         try:
@@ -337,8 +349,11 @@ class ApprovalStore:
                 f"Package {pkg.id} hash changed after approval; re-approval required.",
                 halt=True,
             )
-        if pkg.is_expired():
-            raise PolicyViolation("PACKAGE_EXPIRED", f"Package {pkg.id} expired on {pkg.expires}.")
+        if pkg.has_expired():
+            raise PolicyViolation(
+                "PACKAGE_EXPIRED",
+                f"Approval validity window for {pkg.id} closed after {pkg.expires}.",
+            )
         return rec
 
 

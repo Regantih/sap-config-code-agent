@@ -36,9 +36,9 @@ class SapOrchestrator:
         video_analyzer: VideoAnalyzer | None = None,
     ):
         self.policy = policy
-        policy.state_dir.mkdir(parents=True, exist_ok=True)
+        os.makedirs(policy.state_dir, exist_ok=True)
         self.signing_key = signing_key or load_master_key(policy.key_file)
-        self.journal = Journal(policy.state_dir / "journal.sqlite")
+        self.journal = Journal(policy.state_dir / "execution_journal.db")
         self.audit = AuditLog(policy.state_dir / "audit" / "audit.jsonl", self.signing_key)
         self.approvals = ApprovalStore(policy.state_dir, self.signing_key)
         default_sid = policy.sandboxes[0].sid if policy.sandboxes else "S4S"
@@ -89,8 +89,14 @@ class SapOrchestrator:
 
     def _halt(self, run: dict[str, Any] | None, reason: str) -> None:
         if run and run["status"] == "active":
-            self.journal.update_run(run["run_id"], status="halted", halted_reason=reason)
-            self.audit.append("halt", run_id=run["run_id"], package_id=run["package_id"], reason=reason)
+            rid = run["run_id"]
+            self.journal.patch_run(rid, status="halted", halted_reason=reason)
+            self.audit.append(
+                "halt",
+                run_id=rid,
+                package_id=run["package_id"],
+                reason=reason,
+            )
 
     def _require_sandbox(self) -> dict[str, str]:
         if not self.selected_sandbox:
@@ -122,9 +128,7 @@ class SapOrchestrator:
                     "must_stop": exc.halt,
                 }
 
-    # ==================================================================
-    # System & Governance tools
-    # ==================================================================
+    # --- System & Governance tools ---
     def tool_status(self) -> dict[str, Any]:
         return {
             "status": "ok",
@@ -155,7 +159,7 @@ class SapOrchestrator:
                 state = "not_approved"
             elif rec.get("tampered"):
                 state = "tampered"
-            elif pkg.is_expired():
+            elif pkg.has_expired():
                 state = "expired"
             elif rec["sha256"] != pkg.sha256:
                 state = "changed_since_approval"
@@ -177,22 +181,32 @@ class SapOrchestrator:
         pkg = discover_packages(self.policy.packages_dir).get(package_id)
         if not isinstance(pkg, ChangePackage):
             raise PolicyViolation("PACKAGE_NOT_FOUND", f"No valid package '{package_id}'.")
-        return {"status": "ok", "package": pkg.summary(), "approval": self.approvals.get(package_id)}
+        return {
+            "status": "ok",
+            "package": pkg.summary(),
+            "approval": self.approvals.get(package_id),
+        }
 
     def tool_propose_package(self, filename: str, toml_text: str) -> dict[str, Any]:
         stem = filename[:-5] if filename.endswith(".toml") else filename
         validate_safe_name(stem)
         target = self.policy.packages_dir / "proposed" / f"{stem}.toml"
-        target.parent.mkdir(parents=True, exist_ok=True)
+        os.makedirs(target.parent, exist_ok=True)
         if target.exists():
             raise PolicyViolation("PACKAGE_EXISTS", f"Proposal {target.name} already exists; use a new name.")
-        target.write_text(toml_text, encoding="utf-8")
+        with target.open("w", encoding="utf-8") as fh:
+            fh.write(toml_text)
         try:
             pkg = ChangePackage.load(target)
         except Exception as exc:
             target.unlink(missing_ok=True)
-            return {"status": "invalid", "error": str(exc)}
-        self.audit.append("package_proposed", package_id=pkg.id, sha256=pkg.sha256, path=str(target))
+            return {"status": "invalid", "error": f"{exc}"}
+        self.audit.append(
+            "package_proposed",
+            package_id=pkg.id,
+            sha256=pkg.sha256,
+            path=str(target),
+        )
         return {
             "status": "ok",
             "package": pkg.summary(),
@@ -220,7 +234,13 @@ class SapOrchestrator:
             self.policy.check_abap_object_name(obj.object_type, obj.object_name)
 
         run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:6]
-        self.journal.create_run(run_id, pkg.id, pkg.sha256, pkg.sid, pkg.client)
+        self.journal.open_run(
+            run_id=run_id,
+            package_id=pkg.id,
+            package_sha=pkg.sha256,
+            sid=pkg.sid,
+            client=pkg.client,
+        )
         self.audit.append(
             "run_started",
             run_id=run_id,
@@ -246,11 +266,12 @@ class SapOrchestrator:
         run = self._active_run()
         if not run:
             raise PolicyViolation("NO_ACTIVE_RUN", "No active run to close.")
-        if outcome not in ("completed", "abandoned"):
+        valid_outcomes = {"completed", "abandoned"}
+        if outcome not in valid_outcomes:
             raise PolicyViolation("BAD_OUTCOME", "outcome must be 'completed' or 'abandoned'.")
-        if run["status"] == "halted" and outcome == "completed":
+        if outcome == "completed" and run["status"] == "halted":
             raise PolicyViolation("RUN_HALTED", "Halted runs cannot be completed; abandon or clear-halt first.")
-        self.journal.update_run(run["run_id"], status=outcome, ended_at=utcnow_iso(), summary=summary)
+        self.journal.patch_run(run["run_id"], status=outcome, ended_at=utcnow_iso(), summary=summary)
         self.audit.append(
             "run_ended",
             run_id=run["run_id"],
@@ -279,9 +300,7 @@ class SapOrchestrator:
         out_path.write_text(md, encoding="utf-8")
         return {"status": "ok", "path": str(out_path), "markdown": md}
 
-    # ==================================================================
-    # Config tools
-    # ==================================================================
+    # --- Config tools ---
     def tool_cfg_list_sessions(self) -> dict[str, Any]:
         return self.config_svc.list_sessions()
 
@@ -337,9 +356,7 @@ class SapOrchestrator:
     def tool_cfg_recover(self) -> dict[str, Any]:
         return self.config_svc.recover(self._active_run())
 
-    # ==================================================================
-    # Code / ADT tools
-    # ==================================================================
+    # --- Code / ADT tools ---
     def tool_code_search(self, query: str, object_type: str | None = None) -> dict[str, Any]:
         self._require_sandbox()
         return self.code_svc.search(query, object_type)
@@ -389,9 +406,7 @@ class SapOrchestrator:
         run = self._active_run()
         return self.code_svc.delete(object_type, object_name, run, self._active_package(run))
 
-    # ==================================================================
-    # Issue-to-Fix tools (production screen recording -> sandbox fix)
-    # ==================================================================
+    # --- Issue-to-Fix tools (production screen recording -> sandbox fix) ---
     def tool_issue_analyze_recording(self, recording_path: str, transcript: str | None = None) -> dict[str, Any]:
         return self.issue_svc.analyze_recording(recording_path, transcript=transcript)
 
@@ -421,9 +436,7 @@ class SapOrchestrator:
             issue_id, customizing_transport=customizing_transport, workbench_transport=workbench_transport
         )
 
-    # ==================================================================
-    # Request-to-Build & Unified Work-Item tools (work_type = "build" | "fix")
-    # ==================================================================
+    # --- Request-to-Build & Unified Work-Item tools (work_type = "build" | "fix") ---
     def tool_req_intake(
         self,
         title: str,

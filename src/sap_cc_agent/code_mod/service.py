@@ -122,7 +122,7 @@ class CodeService:
         res = self.backend.create_object(
             otype, oname, spec.abap_package, description or spec.description, source, tr
         )
-        self.journal.bump_run(run["run_id"], "commands")
+        self.journal.increment_counter(run["run_id"], "commands")
         self.journal.set_code_gate(run["run_id"], key, source_hash=src_hash, diff_reviewed=True, reset_checks=True)
         self.audit.append(
             "code_create",
@@ -166,7 +166,7 @@ class CodeService:
                 f"Call sap_code_diff on {key} with the exact source before editing it.",
             )
         res = self.backend.update_object(otype, oname, source, tr)
-        self.journal.bump_run(run["run_id"], "commands")
+        self.journal.increment_counter(run["run_id"], "commands")
         self.journal.set_code_gate(run["run_id"], key, source_hash=src_hash, diff_reviewed=True, reset_checks=True)
         self.audit.append(
             "code_edit",
@@ -272,7 +272,7 @@ class CodeService:
             raise PolicyViolation("GATE_UNIT_FAILED", f"Cannot activate {key}: ABAP Unit test gate not passed.")
         res = self.backend.activate_object(otype, oname)
         self.journal.set_code_gate(run["run_id"], key, activated=True)
-        self.journal.bump_run(run["run_id"], "saves")
+        self.journal.increment_counter(run["run_id"], "saves")
         self.audit.append(
             "code_activate",
             run_id=run["run_id"],

@@ -131,10 +131,10 @@ def test_approval_store_detects_tampering_and_package_edit(tmp_path: Path):
         store.require(edited)
     assert exc.value.code == "PACKAGE_CHANGED"
 
-    # Tamper with approvals.json -> APPROVAL_TAMPERED
-    raw = json.loads((tmp_path / "state" / "approvals.json").read_text(encoding="utf-8"))
+    # Tamper with approval store -> APPROVAL_TAMPERED
+    raw = json.loads(store.store_path.read_text(encoding="utf-8"))
     raw["P1"]["hmac"] = "f" * 64
-    (tmp_path / "state" / "approvals.json").write_text(json.dumps(raw), encoding="utf-8")
+    store.store_path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(PolicyViolation) as exc:
         store.require(pkg)
     assert exc.value.code == "APPROVAL_TAMPERED"

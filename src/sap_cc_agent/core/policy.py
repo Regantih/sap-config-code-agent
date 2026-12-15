@@ -1,17 +1,64 @@
-"""Sandbox policy engine: system allowlist, mode ceiling, tcode/namespace/transport guards."""
+"""Sandbox governance policy: system allowlist, mode ceiling, transaction/namespace/transport guards."""
 
 from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import IntEnum
 from pathlib import Path
 from urllib.parse import urlparse
 
-MODES = ("read", "plan", "change")
+MODES: tuple[str, ...] = ("read", "plan", "change")
 
-# Real SAP transactions hard-blocked across all modes (transports, users/roles,
-# client/basis admin, OS commands, arbitrary table/code execution outside ADT).
+
+class SapVirtualKey(IntEnum):
+    """SAP GUI Scripting VKey numeric codes."""
+
+    ENTER = 0
+    F1_HELP = 1
+    F2_CHOOSE = 2
+    F3_BACK = 3
+    F4_VALUE_HELP = 4
+    F8_EXECUTE = 8
+    CTRL_S_SAVE = 11
+    F12_CANCEL = 12
+    SHIFT_F3_EXIT = 15
+    CTRL_F_FIND = 71
+    PAGE_TOP = 80
+    PAGE_PREV = 81
+    PAGE_NEXT = 82
+    PAGE_BOTTOM = 83
+
+
+KEY_ALIAS_TABLE: dict[str, SapVirtualKey] = {
+    "enter": SapVirtualKey.ENTER,
+    "help": SapVirtualKey.F1_HELP,
+    "choose": SapVirtualKey.F2_CHOOSE,
+    "back": SapVirtualKey.F3_BACK,
+    "value_help": SapVirtualKey.F4_VALUE_HELP,
+    "execute": SapVirtualKey.F8_EXECUTE,
+    "save": SapVirtualKey.CTRL_S_SAVE,
+    "cancel": SapVirtualKey.F12_CANCEL,
+    "exit": SapVirtualKey.SHIFT_F3_EXIT,
+    "find": SapVirtualKey.CTRL_F_FIND,
+    "first_page": SapVirtualKey.PAGE_TOP,
+    "page_up": SapVirtualKey.PAGE_PREV,
+    "page_down": SapVirtualKey.PAGE_NEXT,
+    "last_page": SapVirtualKey.PAGE_BOTTOM,
+}
+
+NAMED_KEYS: dict[str, int] = {alias: int(vkey) for alias, vkey in KEY_ALIAS_TABLE.items()}
+
+
+def resolve_virtual_key(name: str) -> int | None:
+    member = KEY_ALIAS_TABLE.get((name or "").strip().lower())
+    return int(member) if member is not None else None
+
+
+# Hard-blocked SAP transactions across all modes (transports, basis/client admin,
+# user/role admin, and classic GUI DDIC/code editors that bypass gated ADT).
 DEFAULT_BLOCKED_TRANSACTIONS: tuple[str, ...] = (
     # Transport management & release/import
     "STMS", "STMS_IMPORT", "STMS_QA", "SE01", "SE03", "SE06", "SE09", "SE10", "SCC1",
@@ -26,15 +73,19 @@ DEFAULT_BLOCKED_TRANSACTIONS: tuple[str, ...] = (
     "CMOD", "SMOD", "SEGW", "WE19", "BD87",
 )
 
-# Multilingual destructive/release/import/post button label patterns (EN/DE/FR/ES).
-DEFAULT_DENY_PATTERNS: tuple[str, ...] = (
-    r"delet", r"l[öo]sch", r"supprim", r"elimin", r"\bremove\b", r"entfern",
-    r"releas", r"freigeb", r"lib[ée]r", r"\bimport", r"\breset\b", r"zurücksetz",
-    r"initiali[sz]", r"reorgani", r"archiv", r"\bpost\b", r"\bbuchen\b",
-    r"mass change", r"massenpflege",
+# Categorized UI action deny rules (EN/DE/FR/ES).
+DENY_ACTION_CATALOG: dict[str, tuple[str, ...]] = {
+    "deletion": (r"delet", r"l[öo]sch", r"supprim", r"elimin", r"\bremove\b", r"entfern"),
+    "transport_lifecycle": (r"releas", r"freigeb", r"lib[ée]r", r"\bimport"),
+    "system_reset": (r"\breset\b", r"zurücksetz", r"initiali[sz]e?", r"reorgani[sz]"),
+    "posting_and_mass_ops": (r"archiv", r"\bpost(ing)?\b", r"\bbuchen\b", r"mass change", r"massenpflege"),
+}
+
+DEFAULT_DENY_PATTERNS: tuple[str, ...] = tuple(
+    pat for group in DENY_ACTION_CATALOG.values() for pat in group
 )
 
-# SAP function codes (fcodes) that are always blocked on GUI actions.
+# SAP GUI function codes always blocked.
 DEFAULT_DENY_FCODES: tuple[str, ...] = (
     "DELE", "DEL", "DLT", "RELE", "RELEASE", "IMPO", "IMPORT", "POST", "BUCH",
 )
@@ -43,13 +94,51 @@ DEFAULT_SAVE_PATTERNS: tuple[str, ...] = (
     r"\bsave\b", r"sichern", r"speichern", r"enregistr", r"guardar", r"activat", r"aktivier",
 )
 
-DEFAULT_HALT_PATTERNS: tuple[str, ...] = (
-    r"cross-client", r"client-independent", r"mandantenübergreifend", r"mandantenunabhängig",
-    r"data will be lost", r"daten gehen verloren", r"unsaved data",
-    r"not authori[sz]ed", r"no authori[sz]ation", r"keine berechtigung",
-    r"runtime error", r"laufzeitfehler", r"short dump",
-    r"scripting.*(disabled|read.only)",
-    r"really delete", r"wirklich löschen",
+# Structured SAP risk halt rules organized by SAP message class / operational risk.
+HALT_RULE_CATALOG: dict[str, tuple[str, ...]] = {
+    # SAP message class TK / SV: client-independent / cross-client customizing warnings
+    "cross_client_customizing": (
+        r"\bTK\s*430\b",
+        r"\bSV\s*054\b",
+        r"cross[- ]client",
+        r"client[- ]independent",
+        r"mandanten[üu]bergreifend",
+        r"mandantenunabh[äa]ngig",
+    ),
+    # SAP authorization checks (SU53 / message class 00, S#)
+    "authorization_failure": (
+        r"\b00\s*172\b",
+        r"no\s+authori[sz]ation",
+        r"not\s+authori[sz]ed",
+        r"keine\s+berechtigung",
+        r"missing\s+authori[sz]ation",
+    ),
+    # ABAP runtime terminations / ST22 short dumps / RABAX
+    "abap_short_dump": (
+        r"rabax",
+        r"abap\s+runtime\s+error",
+        r"\bruntime\s+error\b",
+        r"\bshort\s+dump\b",
+        r"\blaufzeitfehler\b",
+        r"system_core_dumped",
+    ),
+    # Unsaved data / irreversible deletion confirmations
+    "destructive_confirmation": (
+        r"data\s+will\s+be\s+lost",
+        r"daten\s+gehen\s+verloren",
+        r"unsaved\s+data",
+        r"really\s+delete",
+        r"wirklich\s+l[öo]schen",
+    ),
+    # SAP GUI scripting disabled or read-only profile parameter
+    "scripting_restricted": (
+        r"user_scripting.*(disabled|read[- ]?only)",
+        r"scripting.*(disabled|read[- ]?only)",
+    ),
+}
+
+DEFAULT_HALT_PATTERNS: tuple[str, ...] = tuple(
+    pat for group in HALT_RULE_CATALOG.values() for pat in group
 )
 
 TRANSPORT_REQUEST_RE = re.compile(r"^[A-Z0-9]{3}K9\d{5}$")
@@ -58,11 +147,16 @@ SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 EASY_ACCESS_TCODES = frozenset({"SESSION_MANAGER", "S000", "SMEN"})
 ALLOWED_CODE_OBJECT_TYPES = frozenset({"CLAS", "PROG", "DDLS", "BDEF", "SRVD"})
 
-NAMED_KEYS = {
-    "enter": 0, "help": 1, "choose": 2, "back": 3, "value_help": 4, "execute": 8,
-    "save": 11, "cancel": 12, "exit": 15, "find": 71,
-    "first_page": 80, "page_up": 81, "page_down": 82, "last_page": 83,
-}
+_DEFAULT_PROD_TITLE_REGEX = r"\b(?:PRD|PROD|Production|Produktiv)\b"
+_DYNPRO_WIDGET_PREFIX_RE = re.compile(
+    r"^(?:txt|ctxt|chk|rad|cmb|pwd|lbl|btn|tab|tbl|shell|cntl)"
+)
+_DYNPRO_COORD_SUFFIX_RE = re.compile(r"\[\d+(?:,\d+)?\]$")
+
+
+def _list_factory(items: tuple[str, ...] | list[str]) -> Callable[[], list[str]]:
+    snapshot = tuple(items)
+    return lambda: list(snapshot)
 
 
 class PolicyViolation(Exception):
@@ -93,69 +187,82 @@ class Policy:
     max_retries_per_step: int = 3
     backend: str = "mock"
     sandboxes: list[SandboxEntry] = field(default_factory=list)
-    production_sids: list[str] = field(default_factory=lambda: ["PRD", "P01", "PS4", "P00"])
-    production_host_patterns: list[str] = field(default_factory=lambda: ["prod", "prd"])
-    production_title_pattern: str = r"\b(PRD|PROD|Production|Produktiv)\b"
-    blocked_transactions: list[str] = field(default_factory=lambda: list(DEFAULT_BLOCKED_TRANSACTIONS))
-    navigate_allowlist: list[str] = field(default_factory=list)
-    execute_allowed_transactions: list[str] = field(default_factory=lambda: ["SE16", "SE16H", "OBB8"])
-    allowed_abap_namespaces: list[str] = field(default_factory=lambda: ["Z", "Y"])
+    production_sids: list[str] = field(default_factory=_list_factory(("PRD", "P01", "PS4", "P00")))
+    production_host_patterns: list[str] = field(default_factory=_list_factory(("prod", "prd")))
+    production_title_pattern: str = _DEFAULT_PROD_TITLE_REGEX
+    blocked_transactions: list[str] = field(default_factory=_list_factory(DEFAULT_BLOCKED_TRANSACTIONS))
+    navigate_allowlist: list[str] = field(default_factory=_list_factory(()))
+    execute_allowed_transactions: list[str] = field(default_factory=_list_factory(("SE16", "SE16H", "OBB8")))
+    allowed_abap_namespaces: list[str] = field(default_factory=_list_factory(("Z", "Y")))
     max_atc_priority_block: int = 2
     require_unit_tests_pass: bool = True
-    deny_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_DENY_PATTERNS))
-    deny_fcodes: list[str] = field(default_factory=lambda: list(DEFAULT_DENY_FCODES))
-    save_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_SAVE_PATTERNS))
-    halt_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_HALT_PATTERNS))
+    deny_patterns: list[str] = field(default_factory=_list_factory(DEFAULT_DENY_PATTERNS))
+    deny_fcodes: list[str] = field(default_factory=_list_factory(DEFAULT_DENY_FCODES))
+    save_patterns: list[str] = field(default_factory=_list_factory(DEFAULT_SAVE_PATTERNS))
+    halt_patterns: list[str] = field(default_factory=_list_factory(DEFAULT_HALT_PATTERNS))
 
     @classmethod
-    def load(cls, path: Path) -> Policy:
-        path = Path(path).expanduser().resolve()
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        base = path.parent
+    def load(cls, config_path: Path) -> Policy:
+        resolved = Path(config_path).expanduser().resolve()
+        raw_text = resolved.read_text(encoding="utf-8")
+        parsed = tomllib.loads(raw_text)
+        base_dir = resolved.parent
 
-        def resolve_path(value: str | None, default: str) -> Path:
-            raw = Path(str(value or default)).expanduser()
-            return raw if raw.is_absolute() else (base / raw).resolve()
+        def _resolve_dir(configured: str | None, fallback: str) -> Path:
+            candidate = Path(str(configured or fallback)).expanduser()
+            if candidate.is_absolute():
+                return candidate
+            return (base_dir / candidate).resolve()
 
-        srv = data.get("server", {})
-        safety = data.get("safety", {})
+        srv_cfg = parsed.get("server", {})
+        safety_cfg = parsed.get("safety", {})
+        mode_value = str(srv_cfg.get("max_mode", "plan"))
+        if mode_value not in MODES:
+            allowed_str = ", ".join(MODES)
+            raise ValueError(f"Unsupported server.max_mode '{mode_value}'; expected one of: {allowed_str}")
+
         pol = cls(
-            state_dir=resolve_path(srv.get("state_dir"), "~/.sapcc"),
-            key_file=resolve_path(srv.get("key_file"), "~/.sapcc/signing.key"),
-            packages_dir=resolve_path(srv.get("packages_dir"), "../packages"),
-            max_mode=str(srv.get("max_mode", "plan")),
-            command_timeout_s=float(srv.get("command_timeout_s", 30.0)),
-            max_retries_per_step=int(srv.get("max_retries_per_step", 3)),
-            backend=str(srv.get("backend", "mock")),
+            state_dir=_resolve_dir(srv_cfg.get("state_dir"), "~/.sapcc"),
+            key_file=_resolve_dir(srv_cfg.get("key_file"), "~/.sapcc/signing.key"),
+            packages_dir=_resolve_dir(srv_cfg.get("packages_dir"), "../packages"),
+            max_mode=mode_value,
+            command_timeout_s=float(srv_cfg.get("command_timeout_s", 30.0)),
+            max_retries_per_step=int(srv_cfg.get("max_retries_per_step", 3)),
+            backend=str(srv_cfg.get("backend", "mock")),
         )
-        if pol.max_mode not in MODES:
-            raise ValueError(f"max_mode must be one of {MODES}")
         pol.sandboxes = [
             SandboxEntry(
-                sid=str(s["sid"]).upper(),
-                client=str(s["client"]).zfill(3),
-                role=str(s.get("role", "sandbox")).lower(),
-                adt_url=str(s.get("adt_url", "")),
-                description=str(s.get("description", "")),
+                sid=str(item["sid"]).upper(),
+                client=str(item["client"]).zfill(3),
+                role=str(item.get("role", "sandbox")).lower(),
+                adt_url=str(item.get("adt_url", "")),
+                description=str(item.get("description", "")),
             )
-            for s in data.get("sandboxes", [])
+            for item in parsed.get("sandboxes", [])
         ]
-        for attr in (
-            "production_sids", "production_host_patterns", "production_title_pattern",
-            "navigate_allowlist", "execute_allowed_transactions",
-            "allowed_abap_namespaces", "max_atc_priority_block", "require_unit_tests_pass",
+        for key in (
+            "production_sids",
+            "production_host_patterns",
+            "production_title_pattern",
+            "navigate_allowlist",
+            "execute_allowed_transactions",
+            "allowed_abap_namespaces",
+            "max_atc_priority_block",
+            "require_unit_tests_pass",
         ):
-            if attr in safety:
-                setattr(pol, attr, safety[attr])
-        # Built-in safety lists can only be extended, never shortened.
-        for attr in ("blocked_transactions", "deny_patterns", "save_patterns", "halt_patterns"):
-            extra = safety.get(f"extra_{attr}", [])
-            setattr(pol, attr, getattr(pol, attr) + list(extra))
-        pol.production_sids = [s.upper() for s in pol.production_sids]
-        pol.blocked_transactions = [t.upper() for t in pol.blocked_transactions]
-        pol.navigate_allowlist = [t.upper() for t in pol.navigate_allowlist]
-        pol.execute_allowed_transactions = [t.upper() for t in pol.execute_allowed_transactions]
-        pol.allowed_abap_namespaces = [ns.upper() for ns in pol.allowed_abap_namespaces]
+            if key in safety_cfg:
+                setattr(pol, key, safety_cfg[key])
+        # Built-in safety lists may only be extended via extra_* keys, never shortened.
+        for key in ("blocked_transactions", "deny_patterns", "save_patterns", "halt_patterns"):
+            additions = safety_cfg.get(f"extra_{key}", [])
+            if additions:
+                setattr(pol, key, [*getattr(pol, key), *additions])
+
+        pol.production_sids = list(map(str.upper, pol.production_sids))
+        pol.blocked_transactions = list(map(str.upper, pol.blocked_transactions))
+        pol.navigate_allowlist = list(map(str.upper, pol.navigate_allowlist))
+        pol.execute_allowed_transactions = list(map(str.upper, pol.execute_allowed_transactions))
+        pol.allowed_abap_namespaces = list(map(str.upper, pol.allowed_abap_namespaces))
         return pol
 
     def mode_allows(self, required_mode: str) -> bool:
@@ -168,20 +275,27 @@ class Policy:
                 f"Operation requires '{required_mode}' mode, but server max_mode is '{self.max_mode}'.",
             )
 
+    def _is_production_title(self, title: str) -> bool:
+        if not title or not self.production_title_pattern:
+            return False
+        return re.search(self.production_title_pattern, title, flags=re.IGNORECASE) is not None
+
+    def _find_sandbox(self, sid: str, client: str) -> SandboxEntry | None:
+        return next(
+            (sb for sb in self.sandboxes if (sb.sid, sb.client) == (sid, client)),
+            None,
+        )
+
     def check_sandbox(self, sid: str, client: str, *, title: str = "", adt_url: str = "") -> SandboxEntry:
-        sid = (sid or "").upper().strip()
-        client = str(client or "").zfill(3)
-        if sid in self.production_sids:
-            raise PolicyViolation("PRODUCTION_SID", f"{sid} is blocked as a production SID.", halt=True)
-        if title and self.production_title_pattern and re.search(self.production_title_pattern, title, re.I):
+        norm_sid = (sid or "").upper().strip()
+        norm_client = str(client or "").zfill(3)
+        if norm_sid in self.production_sids:
+            raise PolicyViolation("PRODUCTION_SID", f"{norm_sid} is blocked as a production SID.", halt=True)
+        if self._is_production_title(title):
             raise PolicyViolation("PRODUCTION_TITLE", f"Window title '{title}' looks like production.", halt=True)
-        url_to_check = adt_url
-        matched: SandboxEntry | None = None
-        for entry in self.sandboxes:
-            if entry.sid == sid and entry.client == client:
-                matched = entry
-                url_to_check = url_to_check or entry.adt_url
-                break
+
+        matched = self._find_sandbox(norm_sid, norm_client)
+        url_to_check = adt_url or (matched.adt_url if matched else "")
         if url_to_check:
             host = (urlparse(url_to_check).hostname or "").lower()
             for pat in self.production_host_patterns:
@@ -194,18 +308,22 @@ class Policy:
         if matched is None:
             raise PolicyViolation(
                 "SANDBOX_NOT_APPROVED",
-                f"{sid}/{client} is not in the approved sandbox list.",
+                f"{norm_sid}/{norm_client} is not in the approved sandbox list.",
                 halt=True,
             )
         if matched.role != "sandbox":
             raise PolicyViolation(
                 "NOT_SANDBOX",
-                f"{sid}/{client} has role '{matched.role}', not 'sandbox'.",
+                f"{norm_sid}/{norm_client} has role '{matched.role}', not 'sandbox'.",
                 halt=True,
             )
         return matched
 
-    def check_transaction(self, tcode: str, package_transactions: list[str] | None) -> str:
+    def check_transaction(
+        self,
+        tcode: str,
+        scoped_transactions: list[str] | None = None,
+    ) -> str:
         raw = (tcode or "").strip().upper()
         while raw.startswith(("/N", "/O")):
             raw = raw[2:]
@@ -217,15 +335,14 @@ class Policy:
                 f"{raw} is hard-blocked by server policy.",
                 halt=True,
             )
-        if package_transactions is not None:
-            allowed = {t.upper() for t in package_transactions} | EASY_ACCESS_TCODES
+        if scoped_transactions is not None:
+            allowed = {t.upper() for t in scoped_transactions} | EASY_ACCESS_TCODES
             if raw not in allowed:
                 raise PolicyViolation(
                     "OUT_OF_SCOPE_TRANSACTION",
                     f"{raw} is outside the approved package transactions {sorted(allowed - EASY_ACCESS_TCODES)}.",
                 )
             return raw
-        # Default-deny outside a run: navigate_allowlist must explicitly include the tcode.
         allowed = set(self.navigate_allowlist) | EASY_ACCESS_TCODES
         if raw not in allowed:
             raise PolicyViolation(
@@ -261,7 +378,10 @@ class Policy:
         for pat in self.save_patterns:
             if label and re.search(pat, label, re.I):
                 if not allow_save:
-                    raise PolicyViolation("SAVE_NOT_ALLOWED", f"Save action '{label}' requires an active approved run with save budget.")
+                    raise PolicyViolation(
+                        "SAVE_NOT_ALLOWED",
+                        f"Save action '{label}' requires an active approved run with save budget.",
+                    )
                 return "save"
         return "normal"
 
@@ -276,7 +396,11 @@ class Policy:
         if not re.fullmatch(r"(/[A-Z0-9_]{1,10}/)?[A-Z][A-Z0-9_]{1,39}", oname):
             raise PolicyViolation("INVALID_OBJECT_NAME", f"Invalid ABAP object name '{object_name}'.")
         if oname.startswith("SAP"):
-            raise PolicyViolation("STANDARD_SAP_OBJECT", f"Modifying standard SAP object '{oname}' is forbidden.", halt=True)
+            raise PolicyViolation(
+                "STANDARD_SAP_OBJECT",
+                f"Modifying standard SAP object '{oname}' is forbidden.",
+                halt=True,
+            )
         if not any(oname.startswith(ns) for ns in self.allowed_abap_namespaces):
             raise PolicyViolation(
                 "NAMESPACE_NOT_ALLOWED",
@@ -285,11 +409,13 @@ class Policy:
             )
         return otype, oname
 
-    def halt_reason(self, texts: list[str]) -> str | None:
-        for text in texts:
+    def halt_reason(self, messages: list[str]) -> str | None:
+        for msg in messages:
+            if not msg:
+                continue
             for pat in self.halt_patterns:
-                if text and re.search(pat, text, re.I):
-                    return f"'{text}' matched halt pattern /{pat}/"
+                if re.search(pat, msg, flags=re.IGNORECASE):
+                    return f"'{msg}' matched halt rule /{pat}/"
         return None
 
 
@@ -299,7 +425,9 @@ def validate_safe_name(name: str) -> str:
     return name
 
 
-def normalize_field_name(control_id: str) -> str:
-    last = control_id.rstrip("/").split("/")[-1]
-    last = re.sub(r"\[\d+(,\d+)?\]$", "", last)
-    return re.sub(r"^(txt|ctxt|chk|rad|cmb|pwd|lbl|btn|tab|tbl|shell|cntl)", "", last).upper()
+def normalize_field_name(control_path: str) -> str:
+    """Extract the canonical uppercase SAP Dynpro field name from a GUI control path."""
+    segments = [seg for seg in (control_path or "").split("/") if seg]
+    leaf = segments[-1] if segments else ""
+    without_coords = _DYNPRO_COORD_SUFFIX_RE.sub("", leaf)
+    return _DYNPRO_WIDGET_PREFIX_RE.sub("", without_coords).upper()
