@@ -193,6 +193,7 @@ class Policy:
     adt_backend: str = ""
     llm_provider: str = ""
     llm_model: str = ""
+    codegen_max_iterations: int = 3
     sandboxes: list[SandboxEntry] = field(default_factory=list)
     production_sids: list[str] = field(default_factory=_list_factory(("PRD", "P01", "PS4", "P00")))
     production_host_patterns: list[str] = field(default_factory=_list_factory(("prod", "prd")))
@@ -241,6 +242,7 @@ class Policy:
             adt_backend=str(srv_cfg.get("adt_backend", "")),
             llm_provider=str(llm_cfg.get("provider", srv_cfg.get("llm_provider", ""))),
             llm_model=str(llm_cfg.get("model", srv_cfg.get("llm_model", ""))),
+            codegen_max_iterations=max(1, int(llm_cfg.get("codegen_max_iterations", srv_cfg.get("codegen_max_iterations", 3)))),
         )
         pol.sandboxes = [
             SandboxEntry(

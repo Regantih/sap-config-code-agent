@@ -31,6 +31,7 @@ from .core.packages import ApprovalStore, ChangePackage, discover_packages
 from .core.policy import Policy, PolicyViolation, validate_safe_name
 from .issue_mod.analyzer import VideoAnalyzer
 from .issue_mod.service import IssueToFixService
+from .llm.codegen import generate_abap_code, lint_abap_cloud_source, revise_abap_code
 from .llm.provider import LlmProvider, build_llm_provider
 from .llm.reasoning import LlmVideoAnalyzer
 from .ml.tabpfn_service import screen_master_data, triage_work_item
@@ -491,6 +492,317 @@ class SapOrchestrator:
         self._require_sandbox()
         run = self._active_run()
         return self.code_svc.delete(object_type, object_name, run, self._active_package(run))
+
+    def _require_llm_provider(self) -> LlmProvider:
+        if self.llm_provider is not None:
+            return self.llm_provider
+        return build_llm_provider(
+            self.policy.llm_provider or None,
+            model=self.policy.llm_model or None,
+        )
+
+    def _build_offline_code_package_toml(
+        self,
+        *,
+        pkg_id: str,
+        sid: str,
+        client: str,
+        workbench_transport: str,
+        artifact: dict[str, Any],
+        abap_package: str,
+    ) -> str:
+        desc = artifact.get("description", "Generated ABAP Cloud object").replace('"', "'")
+        return (
+            "[package]\n"
+            f'id = "{pkg_id}"\n'
+            f'title = "ABAP Cloud codegen: {artifact["object_name"]}"\n'
+            f'description = "{desc} (offline generated, NOT compiled against ABAP)"\n'
+            f'sid = "{sid.upper()}"\n'
+            f'client = "{str(client).zfill(3)}"\n'
+            "max_saves = 5\n"
+            "max_commands = 100\n"
+            'expires = "2027-12-31"\n\n'
+            "[transports]\n"
+            f'workbench = "{workbench_transport}"\n\n'
+            "[[code_objects]]\n"
+            f'object_type = "{artifact["object_type"]}"\n'
+            f'object_name = "{artifact["object_name"]}"\n'
+            f'abap_package = "{abap_package}"\n'
+            'action = "upsert"\n'
+            f'description = "{desc}"\n\n'
+            "[[code_objects]]\n"
+            'object_type = "CLAS"\n'
+            f'object_name = "{artifact["unit_test_class_name"]}"\n'
+            f'abap_package = "{abap_package}"\n'
+            'action = "upsert"\n'
+            f'description = "ABAP Unit test class for {artifact["object_name"]}"\n\n'
+            "[code_gates]\n"
+            "require_atc = true\n"
+            f"max_atc_priority = {self.policy.max_atc_priority_block}\n"
+            f"require_unit_tests = {str(self.policy.require_unit_tests_pass).lower()}\n"
+            "allow_delete = false\n"
+        )
+
+    def tool_code_generate(
+        self,
+        fit_gap_item: dict[str, Any],
+        sandbox_sid: str = "",
+        sandbox_client: str = "",
+        workbench_transport: str = "",
+        abap_package: str = "ZDEV",
+        filename: str | None = None,
+        max_iterations: int | None = None,
+    ) -> dict[str, Any]:
+        """Generate ABAP Cloud source + ABAP Unit test class offline with Clean Core static lint.
+
+        Clearly labeled as NOT compiled against an ABAP system.
+        """
+        if sandbox_sid:
+            self.policy.check_sandbox(sandbox_sid, sandbox_client or "100")
+        provider = self._require_llm_provider()
+        limit = max(1, min(int(max_iterations or self.policy.codegen_max_iterations), self.policy.codegen_max_iterations))
+        artifact = generate_abap_code(
+            provider,
+            fit_gap_item,
+            allowed_namespaces=self.policy.allowed_abap_namespaces,
+        )
+        history: list[dict[str, Any]] = [
+            {"iteration": 1, "stage": "static_lint", "passed": artifact["static_lint"]["passed"], "findings": artifact["static_lint"]["findings"]}
+        ]
+        iteration = 1
+        while not artifact["static_lint"]["passed"] and iteration < limit:
+            iteration += 1
+            artifact = revise_abap_code(
+                provider,
+                artifact,
+                artifact["static_lint"]["findings"],
+                allowed_namespaces=self.policy.allowed_abap_namespaces,
+                iteration=iteration,
+            )
+            history.append(
+                {
+                    "iteration": iteration,
+                    "stage": "static_lint",
+                    "passed": artifact["static_lint"]["passed"],
+                    "findings": artifact["static_lint"]["findings"],
+                }
+            )
+
+        package_result: dict[str, Any] | None = None
+        source_files: dict[str, str] = {}
+        if sandbox_sid and workbench_transport:
+            gen_dir = self.policy.packages_dir / "generated"
+            os.makedirs(gen_dir, exist_ok=True)
+            src_file = gen_dir / f"{artifact['object_name'].lower()}.{artifact['object_type'].lower()}.abap"
+            test_file = gen_dir / f"{artifact['unit_test_class_name'].lower()}.clas.abap"
+            src_file.write_text(artifact["source"], encoding="utf-8")
+            test_file.write_text(artifact["unit_test_source"], encoding="utf-8")
+            source_files = {"source_path": str(src_file), "unit_test_path": str(test_file)}
+            pkg_id = f"CODEGEN-{artifact['object_name']}"
+            pkg_name = filename or f"codegen-{artifact['object_name'].lower()}-{uuid.uuid4().hex[:6]}"
+            toml_text = self._build_offline_code_package_toml(
+                pkg_id=pkg_id,
+                sid=sandbox_sid,
+                client=sandbox_client or "100",
+                workbench_transport=workbench_transport,
+                artifact=artifact,
+                abap_package=abap_package,
+            )
+            package_result = self.tool_propose_package(pkg_name, toml_text)
+
+        self.audit.append(
+            "code_generate",
+            object_key=f"{artifact['object_type']}:{artifact['object_name']}",
+            unit_test_class=artifact["unit_test_class_name"],
+            provider=artifact["provider"],
+            model=artifact["model"],
+            iterations_used=iteration,
+            static_lint_passed=artifact["static_lint"]["passed"],
+            compiled=False,
+        )
+        return {
+            "status": "generated_not_compiled" if artifact["static_lint"]["passed"] else "static_lint_failed",
+            "compiled": False,
+            "verification_status": "not_compiled_static_lint_only",
+            "note": "Offline generation + Clean Core static lint only — NOT compiled against an ABAP system.",
+            "iterations_used": iteration,
+            "max_iterations": limit,
+            "artifact": artifact,
+            "history": history,
+            "source_files": source_files,
+            "package": package_result,
+        }
+
+    def tool_code_write_test_fix(
+        self,
+        fit_gap_item: dict[str, Any],
+        object_action: str = "create",
+        max_iterations: int | None = None,
+        offline_sandbox_sid: str = "",
+        offline_sandbox_client: str = "",
+        offline_workbench_transport: str = "",
+        abap_package: str = "ZDEV",
+    ) -> dict[str, Any]:
+        """Run the ABAP Cloud write-test-fix loop (generate -> create/edit -> syntax -> ATC -> ABAP Unit -> revise).
+
+        - With an active hash-approved change package and selected sandbox: writes via CodeService using
+          the assigned workbench transport (never released/imported) and feeds findings back to the LLM
+          up to `policy.codegen_max_iterations` (default 3).
+        - Without an ABAP system (`offline_sandbox_sid` set or no active ADT run): falls back to offline
+          generation into an approvable change package with local Clean Core static lint, clearly labeled
+          as NOT compiled.
+        """
+        run = self._active_run()
+        if not self.selected_sandbox or not run:
+            if offline_sandbox_sid:
+                return self.tool_code_generate(
+                    fit_gap_item,
+                    sandbox_sid=offline_sandbox_sid,
+                    sandbox_client=offline_sandbox_client or "100",
+                    workbench_transport=offline_workbench_transport,
+                    abap_package=abap_package,
+                    max_iterations=max_iterations,
+                )
+            raise PolicyViolation(
+                "NO_ACTIVE_RUN",
+                "Write-test-fix against ABAP requires a selected sandbox and an active hash-approved run "
+                "(or pass offline_sandbox_sid for offline generation with local static lint).",
+            )
+
+        sb = self._require_sandbox()
+        self.policy.check_sandbox(sb["sid"], sb["client"])
+        pkg = self._active_package(run)
+        if not pkg:
+            raise PolicyViolation("NO_ACTIVE_PACKAGE", "Active run has no associated approved package.")
+
+        provider = self._require_llm_provider()
+        limit = max(1, min(int(max_iterations or self.policy.codegen_max_iterations), self.policy.codegen_max_iterations))
+        artifact = generate_abap_code(
+            provider,
+            fit_gap_item,
+            allowed_namespaces=self.policy.allowed_abap_namespaces,
+        )
+
+        history: list[dict[str, Any]] = []
+        created_in_adt = object_action.lower() != "create"
+        last_findings: list[dict[str, Any]] = []
+
+        for iteration in range(1, limit + 1):
+            otype = artifact["object_type"]
+            oname = artifact["object_name"]
+            source = artifact["source"]
+            lint = lint_abap_cloud_source(
+                otype,
+                oname,
+                source,
+                unit_test_class_name=artifact["unit_test_class_name"],
+                unit_test_source=artifact["unit_test_source"],
+                allowed_namespaces=self.policy.allowed_abap_namespaces,
+            )
+            artifact["static_lint"] = lint
+            if not lint["passed"]:
+                last_findings = list(lint["findings"])
+                history.append({"iteration": iteration, "stage": "static_lint", "passed": False, "findings": last_findings})
+                if iteration < limit:
+                    artifact = revise_abap_code(
+                        provider,
+                        artifact,
+                        last_findings,
+                        allowed_namespaces=self.policy.allowed_abap_namespaces,
+                        iteration=iteration + 1,
+                    )
+                continue
+
+            # Mandatory diff review + hash-approved create/edit through CodeService.
+            self.code_svc.diff(otype, oname, source, run)
+            if not created_in_adt:
+                self.code_svc.create(otype, oname, source, run, pkg, description=artifact.get("description", ""))
+                created_in_adt = True
+            else:
+                self.code_svc.edit(otype, oname, source, run, pkg)
+
+            syn = self.code_svc.syntax_check(otype, oname, run)
+            atc = self.code_svc.run_atc(otype, oname, run, pkg)
+            unit = self.code_svc.run_unit_tests(otype, oname, run)
+
+            iter_findings: list[dict[str, Any]] = []
+            if not syn.get("passed"):
+                syn_data = syn.get("details", {}).get("data", {})
+                for err in syn_data.get("errors", []) if isinstance(syn_data, dict) else []:
+                    iter_findings.append({"gate": "syntax", "detail": err})
+            if not atc.get("passed"):
+                atc_data = atc.get("details", {}).get("data", {})
+                for f in atc_data.get("findings", []) if isinstance(atc_data, dict) else []:
+                    iter_findings.append({"gate": "atc", "detail": f})
+            if not unit.get("passed"):
+                unit_data = unit.get("details", {}).get("data", {})
+                for u in unit_data.get("failures", []) if isinstance(unit_data, dict) else []:
+                    iter_findings.append({"gate": "abap_unit", "detail": u})
+
+            all_passed = bool(syn.get("passed") and atc.get("passed") and unit.get("passed"))
+            history.append(
+                {
+                    "iteration": iteration,
+                    "stage": "adt_gates",
+                    "syntax_passed": bool(syn.get("passed")),
+                    "atc_passed": bool(atc.get("passed")),
+                    "unit_passed": bool(unit.get("passed")),
+                    "passed": all_passed,
+                    "findings": iter_findings,
+                }
+            )
+            last_findings = iter_findings
+
+            if all_passed:
+                artifact["compiled"] = True
+                self.audit.append(
+                    "code_write_test_fix",
+                    run_id=run["run_id"],
+                    object_key=f"{otype}:{oname}",
+                    status="passed",
+                    iterations_used=iteration,
+                    workbench_transport=pkg.workbench_transport,
+                )
+                return {
+                    "status": "passed",
+                    "compiled": True,
+                    "iterations_used": iteration,
+                    "max_iterations": limit,
+                    "workbench_transport": pkg.workbench_transport,
+                    "transport_released": False,
+                    "artifact": artifact,
+                    "history": history,
+                }
+
+            if iteration < limit:
+                artifact = revise_abap_code(
+                    provider,
+                    artifact,
+                    iter_findings,
+                    allowed_namespaces=self.policy.allowed_abap_namespaces,
+                    iteration=iteration + 1,
+                )
+
+        self.audit.append(
+            "code_write_test_fix",
+            run_id=run["run_id"],
+            object_key=f"{artifact['object_type']}:{artifact['object_name']}",
+            status="failed_max_iterations",
+            iterations_used=limit,
+            remaining_findings=len(last_findings),
+            workbench_transport=pkg.workbench_transport,
+        )
+        return {
+            "status": "failed_max_iterations",
+            "compiled": created_in_adt,
+            "iterations_used": limit,
+            "max_iterations": limit,
+            "workbench_transport": pkg.workbench_transport,
+            "transport_released": False,
+            "remaining_findings": last_findings,
+            "artifact": artifact,
+            "history": history,
+        }
 
     # --- Issue-to-Fix tools (production screen recording -> sandbox fix) ---
     def tool_issue_analyze_recording(self, recording_path: str, transcript: str | None = None) -> dict[str, Any]:
