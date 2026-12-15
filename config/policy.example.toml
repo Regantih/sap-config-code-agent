@@ -15,10 +15,13 @@ config_backend = "odata"            # odata | gui | mock
 adt_backend = "http_adt"            # http_adt | mock
 
 [llm]
-# Auto-detect from env or set explicitly: anthropic | openai | openai_compatible | gemini | bedrock | none
+# Auto-detect from env or set explicitly: sap-genai-hub | anthropic | openai | openai_compatible | gemini | bedrock | none
 provider = ""
 # model = "claude-sonnet-5-5"
 # max_tokens = 8192                   # Override via SAPCC_LLM_MAX_TOKENS (codegen defaults to 8192)
+# resource_group = "default"          # SAP AI Core AI-Resource-Group (or AICORE_RESOURCE_GROUP env)
+# deployment_id = ""                  # Optional SAP AI Core deployment ID (or AICORE_DEPLOYMENT_ID env)
+# aicore_mode = "auto"                # auto | orchestration | anthropic | openai
 codegen_max_iterations = 3
 
 [[sandboxes]]
