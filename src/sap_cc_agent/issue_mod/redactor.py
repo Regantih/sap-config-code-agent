@@ -1,0 +1,85 @@
+"""Deterministic PII & sensitive-value redaction for screen recordings and issue records."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .analyzer import RawRecordingAnalysis
+
+_PII_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
+    ("iban", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"), "[REDACTED_IBAN]"),
+    ("tax_id", re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_TAX_ID]"),
+    ("phone", re.compile(r"(?:\+\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b"), "[REDACTED_PHONE]"),
+    ("card", re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b"), "[REDACTED_CARD]"),
+)
+
+
+def redact_text(text: str, counts: dict[str, int]) -> str:
+    out = text
+    for name, pattern, token in _PII_RULES:
+        out, n = pattern.subn(token, out)
+        if n:
+            counts[name] = counts.get(name, 0) + n
+    return out
+
+
+def redact_analysis(raw: RawRecordingAnalysis) -> tuple[dict[str, Any], dict[str, int]]:
+    """Redact all PII from frames, transcript, and master-data refs before downstream use."""
+    counts: dict[str, int] = {}
+    name_replacements: list[tuple[str, str]] = []
+    masked_master_data = []
+    for idx, md in enumerate(raw.master_data_refs, 1):
+        masked_fields = {}
+        for k, v in (md.get("fields") or {}).items():
+            if k.upper() in ("NAME1", "NAME", "CUSTOMER_NAME", "VENDOR_NAME"):
+                mask = f"MASKED_{md.get('entity', 'ENTITY')}_{idx:02d}"
+                if str(v).strip():
+                    name_replacements.append((str(v), mask))
+                masked_fields[k] = mask
+                counts["name"] = counts.get("name", 0) + 1
+            else:
+                masked_fields[k] = redact_text(str(v), counts)
+        masked_master_data.append(
+            {
+                "entity": md.get("entity", "MASTER_DATA"),
+                "masked_id": md.get("masked_id") or f"MASK_{idx:02d}",
+                "fields": masked_fields,
+            }
+        )
+
+    def _clean(val: str) -> str:
+        out = redact_text(val, counts)
+        for raw_name, mask in name_replacements:
+            if raw_name in out:
+                out = out.replace(raw_name, mask)
+                counts["name"] = counts.get("name", 0) + 1
+        return out
+
+    redacted_frames = []
+    for f in raw.frames:
+        redacted_frames.append(
+            {
+                "timestamp_s": f.timestamp_s,
+                "tcode": f.tcode,
+                "screen_title": _clean(f.screen_title),
+                "fields": {k: _clean(str(v)) for k, v in f.fields.items()},
+                "statusbar": {k: _clean(str(v)) for k, v in f.statusbar.items()},
+                "dump_id": f.dump_id,
+            }
+        )
+
+    record = {
+        "recording_path": raw.recording_path,
+        "observed_source_sid": raw.observed_sid,
+        "observed_source_client": raw.observed_client,
+        "production_access_blocked": True,
+        "frames": redacted_frames,
+        "transcript": _clean(raw.transcript),
+        "expected": _clean(raw.expected_behavior),
+        "actual": _clean(raw.actual_behavior),
+        "suspected_objects": raw.suspected_objects,
+        "master_data_needed": masked_master_data,
+    }
+    return record, counts

@@ -1,0 +1,37 @@
+[package]
+id = "CFG-PT-Z045"
+title = "Create payment term Z045 (Net 45 days)"
+description = "Sandbox customizing package for payment term Z045 in OBB8."
+sid = "S4S"
+client = "100"
+transactions = ["OBB8", "SE16"]
+max_saves = 2
+max_commands = 100
+expires = "2027-12-31"
+
+[transports]
+customizing = "S4SK900101"
+
+[[config_changes]]
+id = "pt-z045"
+object = "Payment Terms (V_T052)"
+key = "Z045"
+transaction = "OBB8"
+description = "Net 45 days for customers and suppliers"
+fields = { "V_T052-ZTERM" = "Z045", "V_T052-TEXT1" = "Net 45 days", "V_T052-ZTAG1" = "45" }
+checkboxes = { "V_T052-KOART_D" = true, "V_T052-KOART_K" = true }
+verify = { "V_T052-ZTERM" = "Z045", "V_T052-ZTAG1" = "45" }
+
+[values]
+allowed = ["Z045", "T052"]
+
+[[decisions]]
+question = "Overwrite if Z045 already exists?"
+answer = "No — stop and ask the functional owner."
+
+[stop_conditions]
+conditions = [
+  "Z045 already exists",
+  "Cross-client warning appears",
+  "Transport S4SK900101 is not modifiable",
+]

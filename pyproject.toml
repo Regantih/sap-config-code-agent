@@ -1,0 +1,38 @@
+[project]
+name = "sap-config-code-agent"
+version = "1.0.0"
+description = "Clean-room MCP server for human-approved SAP S/4HANA sandbox configuration and ABAP development (ADT REST)"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Hemanth Reganti" }]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.6",
+]
+
+[project.scripts]
+sapcc = "sap_cc_agent.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
