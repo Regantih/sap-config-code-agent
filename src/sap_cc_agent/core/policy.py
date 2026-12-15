@@ -194,6 +194,9 @@ class Policy:
     llm_provider: str = ""
     llm_model: str = ""
     llm_max_tokens: int | None = None
+    llm_resource_group: str = ""
+    llm_deployment_id: str = ""
+    llm_aicore_mode: str = ""
     codegen_max_iterations: int = 3
     sandboxes: list[SandboxEntry] = field(default_factory=list)
     production_sids: list[str] = field(default_factory=_list_factory(("PRD", "P01", "PS4", "P00")))
@@ -252,6 +255,9 @@ class Policy:
                     else None
                 )
             ),
+            llm_resource_group=str(llm_cfg.get("resource_group", llm_cfg.get("aicore_resource_group", ""))),
+            llm_deployment_id=str(llm_cfg.get("deployment_id", llm_cfg.get("aicore_deployment_id", ""))),
+            llm_aicore_mode=str(llm_cfg.get("aicore_mode", "")),
             codegen_max_iterations=max(1, int(llm_cfg.get("codegen_max_iterations", srv_cfg.get("codegen_max_iterations", 3)))),
         )
         pol.sandboxes = [

@@ -127,12 +127,18 @@ class SapOrchestrator:
                     policy.llm_provider,
                     model=policy.llm_model or None,
                     max_tokens=policy.llm_max_tokens,
+                    resource_group=policy.llm_resource_group or None,
+                    deployment_id=policy.llm_deployment_id or None,
+                    aicore_mode=policy.llm_aicore_mode or None,
                 )
             elif has_configured_llm_env():
                 self.llm_provider = build_llm_provider(
                     None,
                     model=policy.llm_model or None,
                     max_tokens=policy.llm_max_tokens,
+                    resource_group=policy.llm_resource_group or None,
+                    deployment_id=policy.llm_deployment_id or None,
+                    aicore_mode=policy.llm_aicore_mode or None,
                 )
 
         resolved_analyzer = video_analyzer
@@ -509,6 +515,9 @@ class SapOrchestrator:
             self.policy.llm_provider or None,
             model=self.policy.llm_model or None,
             max_tokens=self.policy.llm_max_tokens,
+            resource_group=self.policy.llm_resource_group or None,
+            deployment_id=self.policy.llm_deployment_id or None,
+            aicore_mode=self.policy.llm_aicore_mode or None,
         )
 
     def _build_offline_code_package_toml(
