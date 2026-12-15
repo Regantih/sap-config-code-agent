@@ -112,7 +112,7 @@ def test_checkbox_and_execute_f8_and_post_action_tcode_guards(tmp_path: Path):
     assert bad_chk["halted"] is True
 
     # Resume and test F8 execute guard in a disallowed tcode
-    orch.journal.update_run(orch.journal.active_run()["run_id"], status="active", halted_reason=None)
+    orch.journal.patch_run(orch.journal.active_run()["run_id"], status="active", halted_reason=None)
     orch.config_backend.current_tcode = "FB60"
     bad_f8 = orch.call("cfg_apply_batch", steps=[{"action": "key", "key": "execute"}])
     assert bad_f8["status"] == "refused"
@@ -132,8 +132,8 @@ def test_recovery_reconciles_ok_late_save_accounting(tmp_path: Path):
     orch, _ = _setup_orchestrator(tmp_path)
     run = orch.call("begin_run", package_id="CFG-Z045")
     rid = run["run_id"]
-    orch.journal.update_run(rid, dirty=1)
-    orch.journal.add_command("cmd-late-1", rid, "config.batch", {}, mutating=True)
+    orch.journal.patch_run(rid, dirty=1)
+    orch.journal.log_dispatch("cmd-late-1", rid, "config.batch", {}, mutating=True)
     orch.config_backend.ledger["cmd-late-1"] = {"state": "done", "result": {"status": "ok", "saved": True}}
 
     rec = orch.call("cfg_recover")

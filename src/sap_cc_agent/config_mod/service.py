@@ -9,7 +9,7 @@ from typing import Any
 from ..core.audit import AuditLog
 from ..core.journal import Journal
 from ..core.packages import ChangePackage
-from ..core.policy import NAMED_KEYS, Policy, PolicyViolation
+from ..core.policy import Policy, PolicyViolation, resolve_virtual_key
 from ..core.sanitize import sanitize_value, wrap_untrusted
 from .backend import ConfigBackend
 
@@ -115,7 +115,7 @@ class ConfigService:
                     saving_step = True
             elif action == "key":
                 key_name = str(st.get("key", "")).lower()
-                if key_name not in NAMED_KEYS:
+                if resolve_virtual_key(key_name) is None:
                     raise PolicyViolation("UNKNOWN_KEY", f"Unsupported key '{key_name}'.")
                 if key_name == "execute":
                     self.policy.check_execute_allowed(current_tcode, pkg.transactions if pkg else None)
@@ -134,23 +134,24 @@ class ConfigService:
                     pkg.check_field_value(str(df), str(dv), change_id=change_id)
 
         cmd_id = uuid.uuid4().hex
-        self.journal.add_command(cmd_id, run["run_id"] if run else None, "config.batch", {"steps": steps}, mutating=True)
+        self.journal.log_dispatch(cmd_id, run["run_id"] if run else None, "config.batch", {"steps": steps}, mutating=True)
         res = self.backend.execute_batch(steps, allow_save=saving_step and save_allowed)
-        self.journal.finish_command(cmd_id, res["status"], res)
+        self.journal.complete_dispatch(cmd_id, res["status"], res)
 
-        # Fix R1 from AUDIT.md: mark dirty whenever ANY mutating step succeeded, even if a later step failed!
+        # Mark dirty whenever ANY mutating step succeeded, even if a later step failed.
         done_steps = res.get("steps", [])
         any_mutated = any(
             s.get("status") == "ok" and s.get("action") in ("set_text", "set_checkbox", "set_combo")
             for s in done_steps
         )
         if run:
-            self.journal.bump_run(run["run_id"], "commands")
+            rid = run["run_id"]
+            self.journal.increment_counter(rid, "commands")
             if any_mutated:
-                self.journal.update_run(run["run_id"], dirty=1)
+                self.journal.patch_run(rid, dirty=1)
             if res.get("status") == "ok" and res.get("saved"):
-                self.journal.bump_run(run["run_id"], "saves")
-                self.journal.update_run(run["run_id"], dirty=0)
+                self.journal.increment_counter(rid, "saves")
+                self.journal.patch_run(rid, dirty=0)
 
         self.audit.append(
             "config_action",
@@ -205,8 +206,9 @@ class ConfigService:
             pkg.check_checkbox_value(cname, bool(sel), change_id=change_id)
         res = self.backend.apply_api_config(api_target, key, fields, checkboxes)
         if res["status"] == "ok":
-            self.journal.bump_run(run["run_id"], "saves")
-            self.journal.bump_run(run["run_id"], "commands")
+            rid = run["run_id"]
+            self.journal.increment_counter(rid, "saves")
+            self.journal.increment_counter(rid, "commands")
         self.audit.append(
             "config_action",
             run_id=run["run_id"],
@@ -266,8 +268,20 @@ class ConfigService:
             actual = sanitize_value(raw_actual)
             checks.append({"field": fname, "expected": expected, "actual": actual, "passed": raw_actual == expected})
         passed = all(c["passed"] for c in checks) and bool(checks)
-        self.journal.add_verification(run["run_id"] if run else None, label, passed, {"checks": checks})
-        self.audit.append("verification", run_id=run["run_id"] if run else None, label=label, passed=passed, checks=checks)
+        active_run_id = run["run_id"] if run else None
+        self.journal.save_verification(
+            run_id=active_run_id,
+            label=label,
+            passed=passed,
+            details={"checks": checks},
+        )
+        self.audit.append(
+            "verification",
+            run_id=active_run_id,
+            label=label,
+            passed=passed,
+            checks=checks,
+        )
         return {
             "status": "ok",
             "passed": passed,
@@ -303,22 +317,22 @@ class ConfigService:
             agent_state = info.get("state")
             if agent_state == "done":
                 result = info.get("result") or {}
-                self.journal.finish_command(cmd["command_id"], "ok_late", result)
-                # Fix R5 from AUDIT.md: reconcile save/dirty counters on ok_late save!
+                self.journal.complete_dispatch(cmd["command_id"], "ok_late", result)
                 if run and result.get("saved"):
-                    self.journal.bump_run(run["run_id"], "saves")
-                    self.journal.update_run(run["run_id"], dirty=0)
+                    rid = run["run_id"]
+                    self.journal.increment_counter(rid, "saves")
+                    self.journal.patch_run(rid, dirty=0)
             elif agent_state == "never_seen":
-                self.journal.finish_command(cmd["command_id"], "not_executed", None)
+                self.journal.complete_dispatch(cmd["command_id"], "not_executed")
             elif agent_state == "started":
-                self.journal.finish_command(cmd["command_id"], "interrupted", None)
+                self.journal.complete_dispatch(cmd["command_id"], "interrupted")
                 if run:
-                    self.journal.update_run(
+                    self.journal.patch_run(
                         run["run_id"], status="halted", halted_reason=f"Command {cmd['command_id']} interrupted mid-execution."
                     )
             else:
                 if run:
-                    self.journal.update_run(
+                    self.journal.patch_run(
                         run["run_id"], status="halted", halted_reason=f"Recovery could not reach agent for {cmd['command_id']}."
                     )
             reconciled.append({"command_id": cmd["command_id"], "agent_state": agent_state})
