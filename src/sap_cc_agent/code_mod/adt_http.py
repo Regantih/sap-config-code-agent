@@ -35,6 +35,10 @@ ADT_CREATE_URIS = {
 class AdtHttpError(Exception):
     """Raised when an ADT REST call returns an HTTP or protocol error."""
 
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class HttpAdtBackend:
     def __init__(
@@ -46,7 +50,15 @@ class HttpAdtBackend:
         password: str = "",
         bearer_token: str = "",
         timeout_s: float = 30.0,
+        verify_ssl: bool = True,
+        production_host_patterns: tuple[str, ...] = ("prod", "prd"),
     ):
+        host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+        for pat in production_host_patterns:
+            if pat and pat.lower() in host:
+                raise AdtHttpError(
+                    f"Refused ADT connection to host '{host}' matching production pattern '{pat}'."
+                )
         self.base_url = base_url.rstrip("/")
         self.client = str(client).zfill(3)
         self.username = username
@@ -54,7 +66,15 @@ class HttpAdtBackend:
         self.bearer_token = bearer_token
         self.timeout_s = timeout_s
         self.cookies = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
+        handlers: list[Any] = [urllib.request.HTTPCookieProcessor(self.cookies)]
+        if not verify_ssl:
+            import ssl
+
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        self.opener = urllib.request.build_opener(*handlers)
         self._csrf_token: str | None = None
 
     def _auth_header(self) -> str | None:
@@ -93,7 +113,10 @@ class HttpAdtBackend:
                 return resp.status, dict(resp.headers.items()), resp.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
-            raise AdtHttpError(f"ADT {method} {path} failed ({exc.code}): {detail}") from exc
+            raise AdtHttpError(
+                f"ADT {method} {path} failed ({exc.code}): {detail}",
+                status_code=exc.code,
+            ) from exc
 
     def _ensure_csrf(self) -> str:
         if self._csrf_token:
@@ -149,11 +172,20 @@ class HttpAdtBackend:
     def read_object(self, object_type: str, object_name: str) -> dict[str, Any]:
         uri = self._object_uri(object_type, object_name)
         _, _, src_bytes = self._request("GET", f"{uri}/source/main", accept="text/plain")
+        active = True
+        try:
+            _, _, meta_bytes = self._request("GET", uri, accept="application/xml")
+            meta_root = ET.fromstring(meta_bytes)
+            ver = meta_root.attrib.get("{http://www.sap.com/adt/core}version", "active")
+            active = ver.lower() != "inactive"
+        except (AdtHttpError, ET.ParseError):
+            active = True
         return {
             "object_type": object_type.upper(),
             "object_name": object_name.upper(),
             "uri": uri,
             "source": src_bytes.decode("utf-8", errors="replace"),
+            "active": active,
         }
 
     def create_object(
@@ -166,15 +198,50 @@ class HttpAdtBackend:
         transport_request: str,
     ) -> dict[str, Any]:
         otype, oname = object_type.upper(), object_name.upper()
-        create_uri = f"{ADT_CREATE_URIS[otype]}?corrNr={urllib.parse.quote(transport_request)}"
-        xml = (
-            f'<?xml version="1.0" encoding="UTF-8"?>'
-            f'<adtcore:object xmlns:adtcore="http://www.sap.com/adt/core" '
-            f'adtcore:type="{otype}" adtcore:name="{oname}" adtcore:description="{description}">'
-            f'<adtcore:packageRef adtcore:name="{abap_package.upper()}"/>'
-            f"</adtcore:object>"
-        ).encode()
-        self._request("POST", create_uri, body=xml, content_type="application/xml")
+        pkg_upper = abap_package.upper()
+        base_create = ADT_CREATE_URIS[otype]
+        create_uri = (
+            f"{base_create}?corrNr={urllib.parse.quote(transport_request)}"
+            if transport_request and pkg_upper != "$TMP"
+            else base_create
+        )
+        esc_desc = (
+            description.replace("&", "&amp;")
+            .replace('"', "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+        if otype == "CLAS":
+            xml = (
+                f'<?xml version="1.0" encoding="UTF-8"?>'
+                f'<class:abapClass xmlns:class="http://www.sap.com/adt/oo/classes" '
+                f'xmlns:adtcore="http://www.sap.com/adt/core" '
+                f'adtcore:type="CLAS/OC" adtcore:name="{oname}" adtcore:description="{esc_desc}" '
+                f'class:final="true" class:visibility="public">'
+                f'<adtcore:packageRef adtcore:name="{pkg_upper}"/>'
+                f"</class:abapClass>"
+            ).encode()
+            ctype = "application/vnd.sap.adt.oo.classes.v4+xml"
+        elif otype == "PROG":
+            xml = (
+                f'<?xml version="1.0" encoding="UTF-8"?>'
+                f'<program:abapProgram xmlns:program="http://www.sap.com/adt/programs/programs" '
+                f'xmlns:adtcore="http://www.sap.com/adt/core" '
+                f'adtcore:type="PROG/P" adtcore:name="{oname}" adtcore:description="{esc_desc}">'
+                f'<adtcore:packageRef adtcore:name="{pkg_upper}"/>'
+                f"</program:abapProgram>"
+            ).encode()
+            ctype = "application/vnd.sap.adt.programs.programs.v2+xml"
+        else:
+            xml = (
+                f'<?xml version="1.0" encoding="UTF-8"?>'
+                f'<adtcore:object xmlns:adtcore="http://www.sap.com/adt/core" '
+                f'adtcore:type="{otype}" adtcore:name="{oname}" adtcore:description="{esc_desc}">'
+                f'<adtcore:packageRef adtcore:name="{pkg_upper}"/>'
+                f"</adtcore:object>"
+            ).encode()
+            ctype = "application/xml"
+        self._request("POST", create_uri, body=xml, content_type=ctype)
         return self.update_object(otype, oname, source, transport_request)
 
     def update_object(
@@ -183,10 +250,9 @@ class HttpAdtBackend:
         uri = self._object_uri(object_type, object_name)
         handle = self._lock(uri)
         try:
-            put_uri = (
-                f"{uri}/source/main?lockHandle={urllib.parse.quote(handle)}"
-                f"&corrNr={urllib.parse.quote(transport_request)}"
-            )
+            put_uri = f"{uri}/source/main?lockHandle={urllib.parse.quote(handle)}"
+            if transport_request:
+                put_uri += f"&corrNr={urllib.parse.quote(transport_request)}"
             self._request("PUT", put_uri, body=source.encode("utf-8"), content_type="text/plain; charset=utf-8")
         finally:
             self._unlock(uri, handle)

@@ -1,6 +1,7 @@
-# Example policy for sap-config-code-agent.
+# Example policy for sap-config-code-agent (v1.1 — Bring Your Own Keys).
 # Copy to config/policy.toml and customize for your SAP S/4HANA sandbox.
 # Keep state_dir and key_file outside the AI agent's writable workspace.
+# Never put API keys or passwords in this file; pass them via environment variables.
 
 [server]
 state_dir = "~/.sapcc"
@@ -9,14 +10,23 @@ packages_dir = "../packages"
 max_mode = "plan"                   # read | plan | change
 command_timeout_s = 30.0
 max_retries_per_step = 3
-backend = "mock"                    # mock | live
+backend = "live"                    # live | odata | http_adt | gui | mock (mock is for unit tests)
+config_backend = "odata"            # odata | gui | mock
+adt_backend = "http_adt"            # http_adt | mock
+
+[llm]
+provider = "anthropic"              # anthropic (ANTHROPIC_API_KEY) | openai (OPENAI_API_KEY) | none
+# model = "claude-sonnet-4-20250514"
 
 [[sandboxes]]
 sid = "S4S"
 client = "100"
 role = "sandbox"
-adt_url = "https://s4s-sandbox.internal:44300"
-description = "S/4HANA Sandbox"
+odata_url = "https://sandbox.api.sap.com"
+odata_auth_mode = "api_key"         # api_key (SAP_API_KEY) | basic | oauth2
+# odata_token_url = "https://<tenant>.authentication.<region>.hana.ondemand.com/oauth/token"
+adt_url = "http://localhost:50000"  # Local ABAP Platform Trial or BTP ABAP / S/4 sandbox
+description = "S/4HANA Sandbox + Hub OData"
 
 [safety]
 production_sids = ["PRD", "P01", "PS4", "P00"]

@@ -50,6 +50,11 @@ class CodeService:
             current_source = self.backend.read_object(otype, oname).get("source", "")
         except KeyError:
             current_source = ""
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 404:
+                current_source = ""
+            else:
+                raise
         diff_lines = list(
             difflib.unified_diff(
                 current_source.splitlines(keepends=True),

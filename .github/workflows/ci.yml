@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -20,7 +26,16 @@ jobs:
         run: ruff check src tests scripts/check_clean_room.py
       - name: Clean-room verification
         run: python scripts/check_clean_room.py --clone-ref
-      - name: Run pytest
-        run: pytest -v
-      - name: Run zero-SAP mock walkthrough
-        run: bash scripts/demo_walkthrough.sh
+      - name: Run unit tests
+        run: pytest -v -m "not live"
+      - name: Run live integration tests (runs when secrets are set, skips otherwise)
+        env:
+          SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
+          SAP_ADT_URL: ${{ secrets.SAP_ADT_URL }}
+          SAP_ADT_USER: ${{ secrets.SAP_ADT_USER }}
+          SAP_ADT_PASSWORD: ${{ secrets.SAP_ADT_PASSWORD }}
+          SAP_ADT_CLIENT: ${{ secrets.SAP_ADT_CLIENT }}
+          SAP_ADT_VERIFY_SSL: ${{ secrets.SAP_ADT_VERIFY_SSL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: pytest -v -m live

@@ -14,6 +14,14 @@ from .code_mod.mock_backend import MockAdtBackend
 from .code_mod.service import CodeService
 from .config_mod.backend import ConfigBackend
 from .config_mod.mock_backend import MockConfigBackend
+from .config_mod.odata_backend import (
+    DEFAULT_HUB_BASE_URL,
+    ODataClient,
+    ODataConfig,
+    ODataConfigBackend,
+    replicate_hub_master_data,
+)
+from .config_mod.sapgui_win import WindowsSapGuiBackend
 from .config_mod.service import ConfigService
 from .core.audit import AuditLog
 from .core.docs_gen import build_delivery_record
@@ -23,6 +31,9 @@ from .core.packages import ApprovalStore, ChangePackage, discover_packages
 from .core.policy import Policy, PolicyViolation, validate_safe_name
 from .issue_mod.analyzer import VideoAnalyzer
 from .issue_mod.service import IssueToFixService
+from .llm.provider import LlmProvider, build_llm_provider
+from .llm.reasoning import LlmVideoAnalyzer
+from .ml.tabpfn_service import screen_master_data, triage_work_item
 
 
 class SapOrchestrator:
@@ -34,6 +45,7 @@ class SapOrchestrator:
         config_backend: ConfigBackend | None = None,
         adt_backend: AdtBackend | None = None,
         video_analyzer: VideoAnalyzer | None = None,
+        llm_provider: LlmProvider | None = None,
     ):
         self.policy = policy
         os.makedirs(policy.state_dir, exist_ok=True)
@@ -44,28 +56,89 @@ class SapOrchestrator:
         default_sid = policy.sandboxes[0].sid if policy.sandboxes else "S4S"
         default_client = policy.sandboxes[0].client if policy.sandboxes else "100"
         all_sandboxes = [(s.sid, s.client) for s in policy.sandboxes] or [(default_sid, default_client)]
-        self.config_backend: ConfigBackend = config_backend or MockConfigBackend(
-            default_sid, default_client, sandboxes=all_sandboxes
-        )
+
+        cfg_mode = (policy.config_backend or policy.backend or "mock").lower()
+        adt_mode = (policy.adt_backend or policy.backend or "mock").lower()
+        self._adt_is_injected = adt_backend is not None
+
+        if config_backend is not None:
+            self.config_backend: ConfigBackend = config_backend
+        elif cfg_mode in ("odata", "live"):
+            sb0 = policy.sandboxes[0] if policy.sandboxes else None
+            odata_url = (sb0.odata_url if sb0 and sb0.odata_url else "") or os.environ.get(
+                "SAP_ODATA_BASE_URL", DEFAULT_HUB_BASE_URL
+            )
+            auth_mode = (sb0.odata_auth_mode if sb0 and sb0.odata_auth_mode else "") or "api_key"
+            token_url = (sb0.odata_token_url if sb0 else "") or os.environ.get("SAP_ODATA_TOKEN_URL", "")
+            self.config_backend = ODataConfigBackend(
+                ODataClient(
+                    ODataConfig(
+                        base_url=odata_url,
+                        auth_mode=auth_mode,
+                        api_key=os.environ.get("SAP_API_KEY", ""),
+                        username=os.environ.get("SAP_ODATA_USER", ""),
+                        password=os.environ.get("SAP_ODATA_PASSWORD", ""),
+                        oauth_token_url=token_url,
+                        oauth_client_id=os.environ.get("SAP_ODATA_CLIENT_ID", ""),
+                        oauth_client_secret=os.environ.get("SAP_ODATA_CLIENT_SECRET", ""),
+                        sap_client=default_client if auth_mode != "api_key" else "",
+                        production_host_patterns=tuple(policy.production_host_patterns),
+                    )
+                ),
+                sid=default_sid,
+                sap_client=default_client,
+                state_dir=policy.state_dir,
+            )
+        elif cfg_mode == "gui":
+            self.config_backend = WindowsSapGuiBackend(policy)
+        else:
+            self.config_backend = MockConfigBackend(
+                default_sid, default_client, sandboxes=all_sandboxes
+            )
+
         if adt_backend is not None:
             self.adt_backend: AdtBackend = adt_backend
-        elif policy.backend == "http_adt":
+        elif adt_mode in ("http_adt", "live"):
             sb0 = policy.sandboxes[0] if policy.sandboxes else None
-            if not sb0 or not sb0.adt_url:
-                raise PolicyViolation("ADT_URL_MISSING", "backend='http_adt' requires a sandbox with adt_url.")
+            adt_url = (sb0.adt_url if sb0 and sb0.adt_url else "") or os.environ.get("SAP_ADT_URL", "")
+            if not adt_url:
+                raise PolicyViolation(
+                    "ADT_URL_MISSING",
+                    "Real ADT backend requires sandboxes[].adt_url in policy.toml or SAP_ADT_URL in env.",
+                )
+            verify_ssl = os.environ.get("SAP_ADT_VERIFY_SSL", "true").lower() not in ("0", "false", "no")
             self.adt_backend = HttpAdtBackend(
-                base_url=sb0.adt_url,
-                client=sb0.client,
+                base_url=adt_url,
+                client=sb0.client if sb0 else default_client,
                 username=os.environ.get("SAP_ADT_USER", ""),
                 password=os.environ.get("SAP_ADT_PASSWORD", ""),
                 bearer_token=os.environ.get("SAP_ADT_BEARER_TOKEN", ""),
+                verify_ssl=verify_ssl,
+                production_host_patterns=tuple(policy.production_host_patterns),
             )
         else:
             self.adt_backend = MockAdtBackend(default_sid, default_client)
+
+        self.llm_provider: LlmProvider | None = llm_provider
+        if self.llm_provider is None and policy.llm_provider and policy.llm_provider.lower() != "none":
+            self.llm_provider = build_llm_provider(
+                policy.llm_provider, model=policy.llm_model or None
+            )
+
+        resolved_analyzer = video_analyzer
+        if resolved_analyzer is None and self.llm_provider is not None:
+            resolved_analyzer = LlmVideoAnalyzer(self.llm_provider)
+
         self.config_svc = ConfigService(policy, self.journal, self.audit, self.config_backend)
         self.code_svc = CodeService(policy, self.journal, self.audit, self.adt_backend)
         self.issue_svc = IssueToFixService(
-            policy, self.journal, self.audit, self.config_backend, self.adt_backend, video_analyzer
+            policy,
+            self.journal,
+            self.audit,
+            self.config_backend,
+            self.adt_backend,
+            resolved_analyzer,
+            llm_provider=self.llm_provider,
         )
         self.selected_sandbox: dict[str, str] | None = None
         self.lock = threading.RLock()
@@ -144,6 +217,19 @@ class SapOrchestrator:
     def tool_select_sandbox(self, sid: str, client: str) -> dict[str, Any]:
         entry = self.policy.check_sandbox(sid, client)
         self.config_backend.select_session(entry.sid, entry.client)
+        if not self._adt_is_injected and isinstance(self.adt_backend, HttpAdtBackend) and entry.adt_url:
+            verify_ssl = os.environ.get("SAP_ADT_VERIFY_SSL", "true").lower() not in ("0", "false", "no")
+            self.adt_backend = HttpAdtBackend(
+                base_url=entry.adt_url,
+                client=entry.client,
+                username=os.environ.get("SAP_ADT_USER", ""),
+                password=os.environ.get("SAP_ADT_PASSWORD", ""),
+                bearer_token=os.environ.get("SAP_ADT_BEARER_TOKEN", ""),
+                verify_ssl=verify_ssl,
+                production_host_patterns=tuple(self.policy.production_host_patterns),
+            )
+            self.code_svc.backend = self.adt_backend
+            self.issue_svc.adt_backend = self.adt_backend
         self.selected_sandbox = {"sid": entry.sid, "client": entry.client, "adt_url": entry.adt_url}
         self.audit.append("select_sandbox", sid=entry.sid, client=entry.client)
         return {"status": "ok", "sandbox": self.selected_sandbox}
@@ -457,3 +543,66 @@ class SapOrchestrator:
         return self.issue_svc.generate_fix_report(
             work_id, customizing_transport=customizing_transport, workbench_transport=workbench_transport
         )
+
+    # --- Real OData Master-Data Replication & TabPFN ML tools ---
+    def tool_odata_replicate_master_data(
+        self, entities: list[str] | None = None, top: int = 5
+    ) -> dict[str, Any]:
+        if isinstance(self.config_backend, ODataConfigBackend):
+            client = self.config_backend.client
+        else:
+            client = ODataClient(
+                ODataConfig(
+                    base_url=os.environ.get("SAP_ODATA_BASE_URL", DEFAULT_HUB_BASE_URL),
+                    auth_mode="api_key",
+                    api_key=os.environ.get("SAP_API_KEY", ""),
+                    production_host_patterns=tuple(self.policy.production_host_patterns),
+                )
+            )
+        result = replicate_hub_master_data(
+            client,
+            output_dir=self.policy.state_dir / "replicated",
+            entities=entities,
+            top=int(top),
+        )
+        self.audit.append(
+            "odata_replicate_master_data",
+            dataset_id=result.get("dataset_id"),
+            record_counts=result.get("record_counts"),
+            pii_redactions=result.get("pii_redactions"),
+        )
+        return result
+
+    def tool_ml_screen_master_data(
+        self, dataset_path: str, anomaly_threshold: float = 0.6
+    ) -> dict[str, Any]:
+        res = screen_master_data(dataset_path, anomaly_threshold=float(anomaly_threshold))
+        self.audit.append(
+            "ml_screen_master_data",
+            dataset_path=dataset_path,
+            total_records=res["total_records"],
+            flagged_count=res["flagged_count"],
+        )
+        return res
+
+    def tool_ml_triage(
+        self,
+        title: str,
+        description: str,
+        module: str = "FI",
+        priority: str = "medium",
+        history_csv: str | None = None,
+    ) -> dict[str, Any]:
+        res = triage_work_item(
+            title,
+            description,
+            module=module,
+            priority=priority,
+            history_csv=history_csv,
+        )
+        self.audit.append(
+            "ml_triage",
+            predicted_type=res["prediction"]["work_type"],
+            predicted_area=res["prediction"]["area"],
+        )
+        return res

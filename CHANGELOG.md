@@ -2,6 +2,16 @@
 
 All notable changes to `sap-config-code-agent` will be documented in this file.
 
+## [1.1.0] - 2026-12-15
+
+### Added
+- **Real OData v2/v4 Backend (`ODataClient` & `ODataConfigBackend`)**: Supports SAP Business Accelerator Hub (`APIKey`), Basic auth, and OAuth2 Client Credentials; CSRF token fetch, `$batch` multipart requests, paging (`@odata.nextLink` / `d.__next`), retries, and ETag/`If-Match`. Includes real Hub sandbox master-data replication (`sap_odata_replicate_master_data`) for Business Partner, Customer, Supplier, Product, and Sales Order with PII masking.
+- **Hardened Real ADT REST Backend (`HttpAdtBackend`)**: Dynamic sandbox rebinding on `select_sandbox`, HTTP 404 new-object diff support, activation status metadata check on `read_object`, `CLAS`/`PROG` ADT XML creation payloads, production-host refusal, `docker-compose.abap-trial.yml`, and `docs/REAL_SYSTEM.md`.
+- **Real Windows SAP GUI Scripting Backend (`WindowsSapGuiBackend`, `[gui]` extra)**: `pywin32` COM automation against an authenticated Windows SAP Logon sandbox session with full policy enforcement.
+- **Real LLM Reasoning (`AnthropicProvider` default, `OpenAIProvider` optional)**: `ffmpeg` keyframe extraction + multimodal vision video analysis (`LlmVideoAnalyzer`), LLM root-cause hypotheses, and Clean Core fit-gap analysis with strict JSON-schema validation and `untrusted_sap_data` isolation.
+- **Real TabPFN ML Module (`[ml]` extra)**: Open-source `tabpfn` master-data anomaly screening (`sap_ml_screen_master_data`) and work-item triage (`sap_ml_triage`) with `data/ticket_history_seed.csv`, held-out accuracy reporting, and weights licensing documentation (`docs/ML.md`).
+- **Real Walkthrough & Live CI**: `scripts/real_walkthrough.sh`, `@pytest.mark.live` integration tests, `gitleaks` CI secret scanning, and Bring Your Own Keys documentation in `README.md` and `docs/QUICKSTART.md`.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added
