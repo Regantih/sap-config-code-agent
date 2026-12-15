@@ -11,7 +11,9 @@
 pip install -e ".[ml]"
 ```
 
-If `[ml]` is not installed, calling `sap_ml_screen_master_data` or `sap_ml_triage` returns an explicit dependency error (`MlDependencyError`) rather than silently falling back to a mock.
+The `[ml]` extra pins `tabpfn>=2.0,<2.1` and `scikit-learn>=1.4,<1.8` so it resolves to `tabpfn 2.0.x` (which downloads ungated v2 weights and stays compatible with scikit-learn). If you intentionally install `tabpfn >= 2.1 / 10.x`, export your own `TABPFN_TOKEN` (Prior Labs license token).
+
+If `[ml]` is not installed or weights cannot be loaded, calling `sap_ml_screen_master_data` or `sap_ml_triage` raises an explicit `MlDependencyError` / `MlRuntimeError` with setup instructions rather than a traceback or silent mock fallback.
 
 ## Model Weights & Licensing
 

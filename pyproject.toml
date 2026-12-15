@@ -17,9 +17,9 @@ gui = [
   "pywin32>=306; sys_platform == 'win32'",
 ]
 ml = [
-  "tabpfn>=2.0",
+  "tabpfn>=2.0,<2.1",
   "numpy>=1.26",
-  "scikit-learn>=1.4",
+  "scikit-learn>=1.4,<1.8",
 ]
 
 [project.scripts]
