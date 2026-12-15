@@ -14,8 +14,11 @@ from sap_cc_agent.code_mod.adt_http import HttpAdtBackend
 pytestmark = [
     pytest.mark.live,
     pytest.mark.skipif(
-        not (os.environ.get("SAP_ADT_URL") and os.environ.get("SAP_ADT_USER")),
-        reason="SAP_ADT_URL / SAP_ADT_USER not set; see docs/REAL_SYSTEM.md to run live ADT tests.",
+        not (
+            os.environ.get("SAP_ADT_URL")
+            and (os.environ.get("SAP_ADT_USER") or os.environ.get("SAP_ADT_BEARER_TOKEN"))
+        ),
+        reason="no ABAP system available until SAP trials return in 2027 (set SAP_ADT_URL + credentials for BYO ABAP)",
     ),
 ]
 
@@ -25,7 +28,7 @@ def test_live_adt_discovery_and_search():
     adt = HttpAdtBackend(
         base_url=os.environ["SAP_ADT_URL"],
         client=os.environ.get("SAP_ADT_CLIENT", "001"),
-        username=os.environ["SAP_ADT_USER"],
+        username=os.environ.get("SAP_ADT_USER", ""),
         password=os.environ.get("SAP_ADT_PASSWORD", ""),
         bearer_token=os.environ.get("SAP_ADT_BEARER_TOKEN", ""),
         verify_ssl=verify_ssl,

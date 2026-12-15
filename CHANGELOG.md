@@ -12,6 +12,12 @@ All notable changes to `sap-config-code-agent` will be documented in this file.
 - **Real TabPFN ML Module (`[ml]` extra)**: Open-source `tabpfn` master-data anomaly screening (`sap_ml_screen_master_data`) and work-item triage (`sap_ml_triage`) with `data/ticket_history_seed.csv`, held-out accuracy reporting, and weights licensing documentation (`docs/ML.md`).
 - **Real Walkthrough & Live CI**: `scripts/real_walkthrough.sh`, `@pytest.mark.live` integration tests, `gitleaks` CI secret scanning, and Bring Your Own Keys documentation in `README.md` and `docs/QUICKSTART.md`.
 
+### Live Verification Scope (v1.1.0)
+- **Live-verified / live-ready**: SAP Business Accelerator Hub OData sandbox (`sandbox.api.sap.com`: `API_BUSINESS_PARTNER`, `API_PRODUCT_SRV`, `API_SALES_ORDER_SRV`), real LLM reasoning (`AnthropicProvider` / `OpenAIProvider` + `ffmpeg`), and TabPFN (`[ml]`).
+- **Implemented as real BYO code, not live-verified in v1.1**:
+  - **ADT REST (`HttpAdtBackend`)**: SAP discontinued the ABAP Cloud Developer Trial Docker image on 2026-11-17 and SAP BTP trials are offline until 2027; `@pytest.mark.live` ADT tests skip with `"no ABAP system available until SAP trials return in 2027"` unless a user supplies their own `SAP_ADT_URL` + credentials.
+  - **Windows SAP GUI Scripting (`WindowsSapGuiBackend`, `[gui]`)**: Requires Windows + SAP Logon with scripting enabled (not live-verified on Linux CI runners).
+
 ## [1.0.0] - 2026-12-15
 
 ### Added
