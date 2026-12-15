@@ -33,6 +33,8 @@ from sap_cc_agent.core.audit import AuditLog
 from sap_cc_agent.core.journal import Journal
 from sap_cc_agent.core.policy import Policy, PolicyViolation, SandboxEntry
 from sap_cc_agent.llm.provider import (
+    DEFAULT_ANTHROPIC_MODEL,
+    DEFAULT_OPENAI_MODEL,
     AnthropicProvider,
     LlmConfigError,
     LlmResponseError,
@@ -48,7 +50,7 @@ from sap_cc_agent.llm.reasoning import (
     reason_root_cause,
 )
 from sap_cc_agent.mcp_server import McpStdioServer
-from sap_cc_agent.ml.tabpfn_service import screen_master_data, triage_work_item
+from sap_cc_agent.ml.tabpfn_service import MlRuntimeError, screen_master_data, triage_work_item
 from sap_cc_agent.orchestrator import SapOrchestrator
 
 
@@ -551,3 +553,97 @@ def test_tabpfn_module_pipeline_and_mcp_registration(tmp_path: Path):
         "sap_ml_screen_master_data",
         "sap_ml_triage",
     }.issubset(names)
+
+    # Multi-entity Hub bundle (5 entities x 3 clean records = 15) must NOT flag clean records.
+    hub_15 = {
+        "entities": {
+            "business_partner": [
+                {
+                    "__metadata": {"uri": "x"},
+                    "BusinessPartner": f"BP{i}",
+                    "BusinessPartnerCategory": "1",
+                    "OrganizationBPName1": f"[REDACTED_NAME_{i}]",
+                    "OptionalField1": "",
+                    "OptionalField2": "",
+                    "OptionalField3": "",
+                    "to_BusinessPartnerAddress": {"__deferred": {"uri": "addr"}},
+                }
+                for i in range(3)
+            ],
+            "customer": [
+                {
+                    "__metadata": {"uri": "x"},
+                    "Customer": f"C{i}",
+                    "CustomerName": f"[REDACTED_NAME_{i}]",
+                    "Country": "US",
+                    "OptA": "",
+                    "OptB": "",
+                    "to_CustomerSalesArea": {"__deferred": {"uri": "sa"}},
+                }
+                for i in range(3)
+            ],
+            "supplier": [
+                {"Supplier": f"S{i}", "SupplierName": f"[REDACTED_NAME_{i}]", "Country": "DE", "OptS": ""}
+                for i in range(3)
+            ],
+            "product": [
+                {"Product": f"P{i}", "ProductType": "FERT", "BaseUnit": "EA", "OptP": ""}
+                for i in range(3)
+            ],
+            "sales_order": [
+                {
+                    "SalesOrder": f"SO{i}",
+                    "SalesOrderType": "OR",
+                    "SalesOrganization": "1710",
+                    "TransactionCurrency": "USD",
+                    "OptSO": "",
+                }
+                for i in range(3)
+            ],
+        }
+    }
+    hub_path = tmp_path / "hub-15.json"
+    hub_path.write_text(json.dumps(hub_15), encoding="utf-8")
+    clean_res = screen_master_data(hub_path, classifier_factory=DeterministicLinearClf)
+    assert clean_res["total_records"] == 15
+    assert clean_res["flagged_count"] == 0
+
+    # Injecting 1 genuinely anomalous record should flag only that record.
+    hub_15["entities"]["customer"].append(
+        {
+            "__metadata": {"uri": "x"},
+            "Customer": "",
+            "CustomerName": "",
+            "Country": "",
+            "OptA": "leak@example.com",
+            "OptB": "",
+        }
+    )
+    hub_path.write_text(json.dumps(hub_15), encoding="utf-8")
+    anom_res = screen_master_data(hub_path, classifier_factory=DeterministicLinearClf)
+    assert anom_res["total_records"] == 16
+    assert anom_res["flagged_count"] == 1
+    assert anom_res["flagged"][0]["entity"] == "customer"
+    assert anom_res["flagged"][0]["record_index"] == 3
+
+    # Simulated TabPFNLicenseError must raise MlRuntimeError mentioning TABPFN_TOKEN.
+    class TabPFNLicenseError(Exception):
+        pass
+
+    class GatedTabPFN:
+        def fit(self, x: Any, y: Any) -> Any:
+            raise TabPFNLicenseError("Prior Labs license token required")
+
+    with pytest.raises(MlRuntimeError, match="TABPFN_TOKEN"):
+        screen_master_data(hub_path, classifier_factory=GatedTabPFN)
+
+
+def test_default_llm_models_and_env_override(monkeypatch: pytest.MonkeyPatch):
+    assert DEFAULT_ANTHROPIC_MODEL == "claude-sonnet-5-5"
+    assert DEFAULT_OPENAI_MODEL == "gpt-4o-mini"
+    monkeypatch.delenv("SAPCC_LLM_MODEL", raising=False)
+    p = AnthropicProvider(api_key="test-key")
+    assert p.model == "claude-sonnet-5-5"
+    monkeypatch.setenv("SAPCC_LLM_MODEL", "claude-opus-5-5")
+    p2 = AnthropicProvider(api_key="test-key")
+    assert p2.model == "claude-opus-5-5"

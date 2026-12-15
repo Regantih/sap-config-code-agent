@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 from ..core.sanitize import wrap_untrusted
 
-DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 
 

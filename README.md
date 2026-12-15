@@ -32,6 +32,8 @@ This repository ships **zero API keys, zero default passwords, and zero shared e
 | `SAP_ODATA_CLIENT_ID` / `SAP_ODATA_CLIENT_SECRET` + `SAP_ODATA_TOKEN_URL` | Your SAP BTP / S/4HANA Cloud Communication Arrangement (OAuth2 mode) | `ODataClient` raises `ODataError` |
 | `SAP_ADT_URL`, `SAP_ADT_USER`, `SAP_ADT_PASSWORD` (or `SAP_ADT_BEARER_TOKEN`) | Your own S/4HANA sandbox or BTP ABAP Environment (SAP free Docker & BTP trials are offline until 2027) | `SapOrchestrator` raises `PolicyViolation("ADT_URL_MISSING")`; `@pytest.mark.live` ADT tests skip (`no ABAP system available until SAP trials return in 2027`) |
 | `ANTHROPIC_API_KEY` (default) or `OPENAI_API_KEY` | [console.anthropic.com](https://console.anthropic.com) or [platform.openai.com](https://platform.openai.com) | `build_llm_provider` raises `LlmConfigError`; `analyze_recording` in live mode raises `PolicyViolation("LLM_ANALYZER_NOT_CONFIGURED")` (never silently falls back to a mock) |
+| `SAPCC_LLM_MODEL` (optional) | Override default model (`claude-sonnet-5-5` for Anthropic, `gpt-4o-mini` for OpenAI) | Uses provider default model |
+| `TABPFN_TOKEN` (optional) | Only needed if you intentionally install `tabpfn >= 2.1 / 10.x` instead of the pinned `[ml]` extra (`tabpfn>=2.0,<2.1`) | Pinned `[ml]` extra downloads ungated v2 weights; unpinned versions raise `MlRuntimeError` with setup instructions |
 
 ## Non-Negotiable Safety Controls
 

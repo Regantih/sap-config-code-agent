@@ -31,7 +31,12 @@ from sap_cc_agent.config_mod.odata_backend import (
 )
 from sap_cc_agent.llm.provider import LlmConfigError, build_llm_provider
 from sap_cc_agent.llm.reasoning import reason_fit_gap
-from sap_cc_agent.ml.tabpfn_service import MlDependencyError, screen_master_data, triage_work_item
+from sap_cc_agent.ml.tabpfn_service import (
+    MlDependencyError,
+    MlRuntimeError,
+    screen_master_data,
+    triage_work_item,
+)
 
 work_dir = Path(sys.argv[1])
 
@@ -69,6 +74,8 @@ try:
     )
     print(f"  Triage prediction: {triage['prediction']}")
     print(f"  Holdout accuracy: {triage['holdout_report']}")
+except MlRuntimeError as exc:
+    print(f"  SKIPPED (TabPFN weights/license): {exc}")
 except MlDependencyError as exc:
     print(f"  SKIPPED (install optional extra): {exc}")
 
