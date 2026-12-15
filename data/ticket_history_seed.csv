@@ -1,0 +1,25 @@
+ticket_id,title,description,module,priority,work_type,area
+T-001,Missing payment term Z045 in OBB8,Error SV 004 Entry Z045 does not exist in T052 during FB60 invoice posting,FI,high,fix,config
+T-002,Posting period closed error in OB52,Error F5 201 Posting period 12 is not open for variant 1000 in OB52 customizing,FI,high,fix,config
+T-003,Short dump in ZCL_PAYMENT_HELPER,ST22 runtime error divide by zero in ABAP class ZCL_PAYMENT_HELPER method calc_due_date,ABAP,critical,fix,code
+T-004,ABAP unit test failure in ZCL_TAX_CALC,Broken rounding logic in ZCL_TAX_CALC ABAP class failing ATC and unit test,ABAP,high,fix,code
+T-005,CDS view ZI_PAYMENT_TERM_EXT missing field,Broken OData projection in DDLS extension ZI_PAYMENT_TERM_EXT after upgrade,SD,medium,fix,extension
+T-006,BAdI ZBADI_PRICING_EXT throws error on VA01,Sales order VA01 fails with wrong discount from BAdI RAP extension,SD,high,fix,extension
+T-007,Add Net 60 payment term Z060,New requirement to create standard payment term Z060 in OBB8 view V_T052,FI,medium,build,config
+T-008,Configure tolerance group ZTOL in OBA3,New customizing requirement to add customer tolerance group in OBA3,FI,low,build,config
+T-009,Build ABAP helper class ZCL_DUE_DATE,Create new ABAP class ZCL_DUE_DATE with unit tests for net due date calculation,ABAP,medium,build,code
+T-010,Create custom ABAP report ZREP_OPEN_ITEMS,Build new ABAP program ZREP_OPEN_ITEMS to export open vendor items,ABAP,medium,build,code
+T-011,Extend CDS view ZI_SALES_ORDER_EXT,New requirement to add payment term days via DDLS CDS extension for Fiori,SD,medium,build,extension
+T-012,Implement RAP behavior extension ZBDEF_BP,New feature to validate supplier IBAN via BDEF RAP extension and BAdI,MM,high,build,extension
+T-013,SM30 view V_T052 missing baseline date,Broken baseline date default in OBB8 customizing causing wrong due date in FB60,FI,high,fix,config
+T-014,Vendor account group config wrong in MM,Missing field status configuration in SM30 customizing view for BP supplier,MM,medium,fix,config
+T-015,ZREP_INV_CHECK crashes on empty table,Short dump in ABAP report ZREP_INV_CHECK when input selection is empty,ABAP,high,fix,code
+T-016,Wrong tax code in ZCL_INVOICE_POST,Bug in ABAP class ZCL_INVOICE_POST returning wrong tax percentage,ABAP,high,fix,code
+T-017,OData extension ZC_ORDER_EXT returns 500,Broken Fiori CDS extension ZC_ORDER_EXT failing with syntax error,SD,high,fix,extension
+T-018,RAP BDEF validation broken in ME21N,Error in BAdI extension during purchase order save in ME21N,MM,high,fix,extension
+T-019,New payment term Z090 in OBB8,Add standard customizing entry Z090 Net 90 days in OBB8 V_T052,FI,low,build,config
+T-020,Add company code posting variant in OB52,Requirement to configure new fiscal period variant in OB52 customizing,FI,medium,build,config
+T-021,Build ABAP class ZCL_VENDOR_MASK,Create new ABAP class ZCL_VENDOR_MASK with ABAP Unit coverage,ABAP,medium,build,code
+T-022,New ABAP report ZREP_AUDIT_EXPORT,Build custom ABAP program ZREP_AUDIT_EXPORT for compliance extracts,ABAP,low,build,code
+T-023,Create CDS extension ZI_PRODUCT_EXT,Add custom classification fields via DDLS CDS extension for Fiori app,MM,medium,build,extension
+T-024,Add BAdI extension for sales pricing,New requirement to extend VA01 pricing with clean-core BAdI RAP extension,SD,high,build,extension

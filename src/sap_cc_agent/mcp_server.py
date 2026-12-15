@@ -66,6 +66,10 @@ TOOL_REGISTRY: dict[str, tuple[str, dict[str, Any]]] = {
     "req_intake": ("Intake a new-functionality requirement (text, spec doc, or walkthrough recording), redact PII, and emit a structured WorkItem (type=build).", _schema({"title": S, "requirement_text": S, "spec_path": S, "recording_path": S}, ["title", "requirement_text"])),
     "req_fit_gap": ("Run fit-gap analysis (standard config vs custom code vs BAdI/RAP/CDS extension) and detect transport/customizing conflicts.", _schema({"work_id": S}, ["work_id"])),
     "work_deliver_report": ("Generate the unified Delivery Report for any fix or build WorkItem (functional/technical spec, test evidence, conflicts, approvals, risks).", _schema({"work_id": S, "customizing_transport": S, "workbench_transport": S}, ["work_id"])),
+    # Real OData Replication & TabPFN ML (3)
+    "odata_replicate_master_data": ("Pull real Business Partner, Customer, Supplier, Product, and Sales Order samples from SAP Business Accelerator Hub OData sandbox, mask PII, and store dataset.", _schema({"entities": {"type": "array", "items": S}, "top": {"type": "integer"}})),
+    "ml_screen_master_data": ("Screen replicated master-data records for anomalies and inconsistencies using TabPFN ([ml] extra).", _schema({"dataset_path": S, "anomaly_threshold": {"type": "number"}}, ["dataset_path"])),
+    "ml_triage": ("Classify a work item (fix vs build; config vs code vs extension) using TabPFN trained on ticket history CSV with a held-out accuracy report ([ml] extra).", _schema({"title": S, "description": S, "module": S, "priority": S, "history_csv": S}, ["title", "description"])),
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")

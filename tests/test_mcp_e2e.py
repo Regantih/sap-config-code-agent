@@ -41,7 +41,7 @@ def test_mcp_stdio_initialize_list_and_call(tmp_path: Path):
     replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
     assert len(replies) == 5
     assert replies[0]["result"]["serverInfo"]["name"] == "sap-config-code-agent"
-    assert len(replies[1]["result"]["tools"]) == len(TOOL_REGISTRY) == 37
+    assert len(replies[1]["result"]["tools"]) == len(TOOL_REGISTRY) == 40
     assert replies[2]["result"]["isError"] is False
     assert replies[3]["result"]["structuredContent"]["selected_sandbox"]["sid"] == "S4S"
     assert replies[4]["result"]["structuredContent"]["results"]["trust"] == "untrusted_sap_data"

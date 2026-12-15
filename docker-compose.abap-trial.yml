@@ -1,0 +1,19 @@
+# Local SAP ABAP Platform Trial (Docker) for real ADT REST testing.
+# Requires >= 16 GB RAM, >= 60 GB free disk, and Docker Desktop / Engine.
+# See docs/REAL_SYSTEM.md for license acceptance and first-boot steps.
+
+services:
+  abap-trial:
+    image: sapse/abap-cloud-developer-trial:ABAPTRIAL_2022_SP01
+    container_name: sap-abap-trial
+    hostname: vhcala4hci
+    ports:
+      - "3200:3200"    # SAP GUI Dispatcher
+      - "3300:3300"    # RFC Gateway
+      - "8443:8443"    # HTTPS ICF / ADT REST (/sap/bc/adt)
+      - "50000:50000"  # HTTP ICF / ADT REST (/sap/bc/adt)
+      - "50001:50001"  # HTTPS ICF (alt)
+    environment:
+      - AGREE_TO_SAP_LICENSE=true
+    stop_grace_period: 2m
+    restart: unless-stopped

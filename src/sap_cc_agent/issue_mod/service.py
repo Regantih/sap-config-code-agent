@@ -15,6 +15,8 @@ from ..core.audit import AuditLog
 from ..core.journal import Journal
 from ..core.policy import Policy, PolicyViolation
 from ..core.sanitize import clean_text, wrap_untrusted
+from ..llm.provider import LlmProvider
+from ..llm.reasoning import reason_fit_gap, reason_root_cause
 from .analyzer import MockVideoAnalyzer, VideoAnalyzer
 from .redactor import redact_analysis, redact_text
 
@@ -40,13 +42,17 @@ class IssueToFixService:
         config_backend: ConfigBackend,
         adt_backend: AdtBackend,
         analyzer: VideoAnalyzer | None = None,
+        llm_provider: LlmProvider | None = None,
     ):
         self.policy = policy
         self.journal = journal
         self.audit = audit
         self.config_backend = config_backend
         self.adt_backend = adt_backend
-        self.analyzer: VideoAnalyzer = analyzer or MockVideoAnalyzer()
+        self.analyzer: VideoAnalyzer | None = analyzer or (
+            MockVideoAnalyzer() if policy.backend == "mock" else None
+        )
+        self.llm_provider = llm_provider
         self.issues_dir = policy.state_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
 
@@ -65,6 +71,11 @@ class IssueToFixService:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def analyze_recording(self, recording_path: str, transcript: str | None = None) -> dict[str, Any]:
+        if self.analyzer is None:
+            raise PolicyViolation(
+                "LLM_ANALYZER_NOT_CONFIGURED",
+                "Real video analysis requires llm_provider ('anthropic' or 'openai') with ANTHROPIC_API_KEY or OPENAI_API_KEY.",
+            )
         raw = self.analyzer.analyze(Path(recording_path), transcript=transcript)
         redacted, pii_counts = redact_analysis(raw)
         issue_id = "ISS-" + uuid.uuid4().hex[:8].upper()
@@ -233,6 +244,11 @@ class IssueToFixService:
             "classification": kind,
             "summary": f"Root cause classified as {kind}: " + "; ".join(issue.get("repro_defects", [])),
         }
+        if self.llm_provider is not None:
+            llm_rc = reason_root_cause(self.llm_provider, issue, conflicts)
+            issue["root_cause"]["classification"] = llm_rc["root_cause"]
+            issue["root_cause"]["llm_reasoning"] = llm_rc
+            issue["root_cause"]["provider"] = self.llm_provider.name
         issue["conflicts"] = conflicts
         self._save_issue(issue)
         self.audit.append("issue_root_caused", issue_id=issue_id, classification=kind, conflict_count=len(conflicts))
@@ -437,6 +453,19 @@ class IssueToFixService:
             "summary": "Hybrid clean-core design: standard IMG config + CDS/ABAP extension.",
             "decisions": decisions,
         }
+        if self.llm_provider is not None:
+            llm_fg = reason_fit_gap(self.llm_provider, item, conflicts)
+            item["fit_gap"]["llm_reasoning"] = llm_fg
+            item["fit_gap"]["provider"] = self.llm_provider.name
+            item["fit_gap"]["summary"] = llm_fg["recommended_approach"]
+            item["fit_gap"]["decisions"] = [
+                {
+                    "object": e["object"],
+                    "approach": e["classification"],
+                    "rationale": e["rationale"],
+                }
+                for e in llm_fg["entries"]
+            ]
         item["conflicts"] = conflicts
         item["stage"] = "plan_package"
         self._save_issue(item)
