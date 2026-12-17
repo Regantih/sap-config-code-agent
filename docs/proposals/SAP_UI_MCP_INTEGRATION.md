@@ -50,9 +50,10 @@ Today, `sap-config-code-agent` ships a Windows-only SAP GUI COM backend (`Window
   - Implements the existing `ConfigBackend` protocol (`src/sap_cc_agent/config_mod/backend.py`): `health`, `list_sessions`, `select_session`, `read_screen`, `start_transaction`, `execute_batch`, `assign_transport`, and `command_ledger_status` (`apply_api_config`/`read_api_config` raise `API_NOT_SUPPORTED_ON_GUI`, matching `WindowsSapGuiBackend`).
   - Communicates over **MCP stdio** (preferred for lower latency and persistent session state, with `SAP_STRUCTURED=on` for machine-readable JSON payloads) or **CLI subprocess** (`sap-ui-automation --json` fallback for stateless scripting).
   - Translates our `ConfigService` batch steps (`set_text`, `set_combo`, `set_checkbox`, `press`, `key`) into `sap_act` calls after all Python policy and package-value checks have passed.
-- **License & Attribution:**
+- **Branding, License & Attribution (no co-branding):**
+  - The product is **`sap-config-code-agent` only** — no co-branding. `DidroAI/sap-ui-mcp` (`sap-ui-automation`) must appear **only** as an optional third-party dependency and must **not** appear in the `README.md` headline, tagline, logo, release titles, or explainer videos.
   - `DidroAI/sap-ui-mcp` (both main package and `extension/`) is MIT-licensed (`Copyright (c) 2026 Didro`).
-  - Add a top-level `NOTICE` file and a Third-Party Integrations note in `README.md` crediting Didro's `sap-ui-automation` under MIT, noting it is an optional external dependency and not bundled.
+  - Place the MIT credit strictly in a top-level `THIRD_PARTY_NOTICES` file, noting `sap-ui-automation` is an optional external dependency and not bundled.
   - Keep `scripts/check_clean_room.py` intact (and never copy code from any third-party repo).
 
 ---
@@ -94,7 +95,7 @@ Our Python `Policy`, `ChangePackage`, `ConfigService`, and `AuditLog` remain the
 - **Total:** ~1–2 Devin sessions (~1 week of human engineering effort) when greenlit for implementation:
   1. `SapUiMcpBackend` adapter (MCP stdio client + env-guardrail builder + `ConfigBackend` mapping) + `policy.toml` / `orchestrator.py` wiring (~0.5 session).
   2. Mocked unit test suite + skipped `@pytest.mark.live` test (~0.5 session).
-  3. `NOTICE`, `README.md`, `docs/REAL_SYSTEM.md`, and `config/policy.example.toml` documentation + CI verification (~0.25–0.5 session).
+  3. `THIRD_PARTY_NOTICES`, `docs/REAL_SYSTEM.md`, and `config/policy.example.toml` documentation (keeping `sap-config-code-agent`-only branding with no co-branding) + CI verification (~0.25–0.5 session).
 
 ### Risks & Mitigations
 
