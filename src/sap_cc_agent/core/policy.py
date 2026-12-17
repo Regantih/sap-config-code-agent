@@ -174,6 +174,9 @@ class SandboxEntry:
     client: str
     role: str = "sandbox"
     adt_url: str = ""
+    odata_url: str = ""
+    odata_auth_mode: str = "api_key"
+    odata_token_url: str = ""
     description: str = ""
 
 
@@ -186,6 +189,15 @@ class Policy:
     command_timeout_s: float = 30.0
     max_retries_per_step: int = 3
     backend: str = "mock"
+    config_backend: str = ""
+    adt_backend: str = ""
+    llm_provider: str = ""
+    llm_model: str = ""
+    llm_max_tokens: int | None = None
+    llm_resource_group: str = ""
+    llm_deployment_id: str = ""
+    llm_aicore_mode: str = ""
+    codegen_max_iterations: int = 3
     sandboxes: list[SandboxEntry] = field(default_factory=list)
     production_sids: list[str] = field(default_factory=_list_factory(("PRD", "P01", "PS4", "P00")))
     production_host_patterns: list[str] = field(default_factory=_list_factory(("prod", "prd")))
@@ -221,6 +233,7 @@ class Policy:
             allowed_str = ", ".join(MODES)
             raise ValueError(f"Unsupported server.max_mode '{mode_value}'; expected one of: {allowed_str}")
 
+        llm_cfg = parsed.get("llm", {})
         pol = cls(
             state_dir=_resolve_dir(srv_cfg.get("state_dir"), "~/.sapcc"),
             key_file=_resolve_dir(srv_cfg.get("key_file"), "~/.sapcc/signing.key"),
@@ -229,6 +242,23 @@ class Policy:
             command_timeout_s=float(srv_cfg.get("command_timeout_s", 30.0)),
             max_retries_per_step=int(srv_cfg.get("max_retries_per_step", 3)),
             backend=str(srv_cfg.get("backend", "mock")),
+            config_backend=str(srv_cfg.get("config_backend", "")),
+            adt_backend=str(srv_cfg.get("adt_backend", "")),
+            llm_provider=str(llm_cfg.get("provider", srv_cfg.get("llm_provider", ""))),
+            llm_model=str(llm_cfg.get("model", srv_cfg.get("llm_model", ""))),
+            llm_max_tokens=(
+                max(1, int(llm_cfg["max_tokens"]))
+                if "max_tokens" in llm_cfg and llm_cfg["max_tokens"] is not None
+                else (
+                    max(1, int(srv_cfg["llm_max_tokens"]))
+                    if "llm_max_tokens" in srv_cfg and srv_cfg["llm_max_tokens"] is not None
+                    else None
+                )
+            ),
+            llm_resource_group=str(llm_cfg.get("resource_group", llm_cfg.get("aicore_resource_group", ""))),
+            llm_deployment_id=str(llm_cfg.get("deployment_id", llm_cfg.get("aicore_deployment_id", ""))),
+            llm_aicore_mode=str(llm_cfg.get("aicore_mode", "")),
+            codegen_max_iterations=max(1, int(llm_cfg.get("codegen_max_iterations", srv_cfg.get("codegen_max_iterations", 3)))),
         )
         pol.sandboxes = [
             SandboxEntry(
@@ -236,6 +266,9 @@ class Policy:
                 client=str(item["client"]).zfill(3),
                 role=str(item.get("role", "sandbox")).lower(),
                 adt_url=str(item.get("adt_url", "")),
+                odata_url=str(item.get("odata_url", "")),
+                odata_auth_mode=str(item.get("odata_auth_mode", "api_key")),
+                odata_token_url=str(item.get("odata_token_url", "")),
                 description=str(item.get("description", "")),
             )
             for item in parsed.get("sandboxes", [])
@@ -286,7 +319,9 @@ class Policy:
             None,
         )
 
-    def check_sandbox(self, sid: str, client: str, *, title: str = "", adt_url: str = "") -> SandboxEntry:
+    def check_sandbox(
+        self, sid: str, client: str, *, title: str = "", adt_url: str = "", host: str = ""
+    ) -> SandboxEntry:
         norm_sid = (sid or "").upper().strip()
         norm_client = str(client or "").zfill(3)
         if norm_sid in self.production_sids:
@@ -295,14 +330,24 @@ class Policy:
             raise PolicyViolation("PRODUCTION_TITLE", f"Window title '{title}' looks like production.", halt=True)
 
         matched = self._find_sandbox(norm_sid, norm_client)
-        url_to_check = adt_url or (matched.adt_url if matched else "")
-        if url_to_check:
-            host = (urlparse(url_to_check).hostname or "").lower()
+        hosts_to_check: list[str] = []
+        if host:
+            hosts_to_check.append(host.lower())
+        for candidate_url in (
+            adt_url,
+            matched.adt_url if matched else "",
+            matched.odata_url if matched else "",
+        ):
+            if candidate_url:
+                parsed_host = (urlparse(candidate_url).hostname or "").lower()
+                if parsed_host:
+                    hosts_to_check.append(parsed_host)
+        for h in hosts_to_check:
             for pat in self.production_host_patterns:
-                if pat.lower() in host:
+                if pat.lower() in h:
                     raise PolicyViolation(
                         "PRODUCTION_HOST",
-                        f"Host '{host}' matches production pattern '{pat}'.",
+                        f"Host '{h}' matches production pattern '{pat}'.",
                         halt=True,
                     )
         if matched is None:

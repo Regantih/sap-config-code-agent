@@ -1,7 +1,7 @@
 [project]
 name = "sap-config-code-agent"
-version = "1.0.0"
-description = "Clean-room MCP server for human-approved SAP S/4HANA sandbox configuration and ABAP development (ADT REST)"
+version = "1.1.0"
+description = "Clean-room MCP server for human-approved SAP S/4HANA sandbox configuration and ABAP development (OData, ADT REST, SAP GUI, LLM, TabPFN)"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Hemanth Reganti" }]
@@ -12,6 +12,14 @@ dependencies = []
 dev = [
   "pytest>=8.0",
   "ruff>=0.6",
+]
+gui = [
+  "pywin32>=306; sys_platform == 'win32'",
+]
+ml = [
+  "tabpfn>=2.0,<2.1",
+  "numpy>=1.26",
+  "scikit-learn>=1.4,<1.8",
 ]
 
 [project.scripts]
@@ -36,3 +44,6 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+  "live: integration tests against real SAP OData Hub, ADT REST, or LLM endpoints (skip if credentials unset)",
+]

@@ -25,6 +25,83 @@ def redact_text(text: str, counts: dict[str, int]) -> str:
     return out
 
 
+_SENSITIVE_NAME_KEYS = frozenset(
+    {
+        "NAME1",
+        "NAME",
+        "CUSTOMER_NAME",
+        "VENDOR_NAME",
+        "BUSINESSPARTNERNAME",
+        "BUSINESSPARTNERFULLNAME",
+        "ORGANIZATIONBPNAME1",
+        "ORGANIZATIONBPNAME2",
+        "FIRSTNAME",
+        "LASTNAME",
+        "CUSTOMERNAME",
+        "CUSTOMERFULLNAME",
+        "SUPPLIERNAME",
+        "SUPPLIERFULLNAME",
+        "PERSONFULLNAME",
+    }
+)
+_SENSITIVE_ID_KEYS = frozenset(
+    {
+        "LIFNR",
+        "KUNNR",
+        "MATNR",
+        "PERNR",
+        "TAXNUMBER1",
+        "TAXNUMBER2",
+        "BPTAXNUMBER",
+        "VATREGISTRATION",
+    }
+)
+
+
+def redact_record(
+    record: dict[str, Any],
+    *,
+    entity: str,
+    index: int,
+    counts: dict[str, int],
+) -> dict[str, Any]:
+    """Mask PII fields in an arbitrary SAP OData/master-data record dictionary."""
+    masked: dict[str, Any] = {}
+    for key, val in record.items():
+        if key.startswith("__"):
+            continue
+        upper_key = key.upper()
+        if isinstance(val, dict):
+            masked[key] = redact_record(val, entity=entity, index=index, counts=counts)
+        elif isinstance(val, list):
+            masked[key] = [
+                redact_record(item, entity=entity, index=index, counts=counts)
+                if isinstance(item, dict)
+                else redact_text(str(item), counts)
+                for item in val
+            ]
+        elif val is None or isinstance(val, (bool, int, float)):
+            masked[key] = val
+        elif upper_key in _SENSITIVE_NAME_KEYS:
+            masked[key] = f"MASKED_{entity.upper()}_{index:03d}"
+            counts["name"] = counts.get("name", 0) + 1
+        elif upper_key in _SENSITIVE_ID_KEYS:
+            masked[key] = f"MASKED_ID_{index:03d}"
+            counts["source_id"] = counts.get("source_id", 0) + 1
+        elif "EMAIL" in upper_key or "SMTP" in upper_key:
+            masked[key] = "[REDACTED_EMAIL]"
+            counts["email"] = counts.get("email", 0) + 1
+        elif "PHONE" in upper_key or "TEL" in upper_key or "FAX" in upper_key:
+            masked[key] = "[REDACTED_PHONE]"
+            counts["phone"] = counts.get("phone", 0) + 1
+        elif "IBAN" in upper_key or "BANKACCOUNT" in upper_key:
+            masked[key] = "[REDACTED_IBAN]"
+            counts["iban"] = counts.get("iban", 0) + 1
+        else:
+            masked[key] = redact_text(str(val), counts)
+    return masked
+
+
 def redact_analysis(raw: RawRecordingAnalysis) -> tuple[dict[str, Any], dict[str, int]]:
     """Redact all PII from frames, transcript, and master-data refs before downstream use."""
     counts: dict[str, int] = {}

@@ -100,7 +100,21 @@ command = "/path/to/.venv/bin/acme-sap"
 args = ["--config", "/etc/acme-sap/policy.toml", "serve"]
 ```
 
-## 8. Wire Into CI & Change Management
+## 8. Plug In Your Company's LLM Provider (BYOK)
+
+`sap-config-code-agent` works with any LLM via `SAPCC_LLM_PROVIDER` (or auto-detects from whichever key is exported; keys are never logged or committed):
+
+- **Anthropic**: `export ANTHROPIC_API_KEY="<key>"`
+- **OpenAI**: `export OPENAI_API_KEY="<key>"`
+- **Google Gemini**: `export GEMINI_API_KEY="<key>"`
+- **Azure OpenAI**: `export SAPCC_LLM_BASE_URL="https://<res>.openai.azure.com/openai/deployments/<dep>?api-version=2024-10-21" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="<dep>"`
+- **OpenRouter**: `export SAPCC_LLM_BASE_URL="https://openrouter.ai/api/v1" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="<model>"`
+- **Groq**: `export SAPCC_LLM_BASE_URL="https://api.groq.com/openai/v1" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="llama-3.3-70b-versatile"`
+- **Mistral**: `export SAPCC_LLM_BASE_URL="https://api.mistral.ai/v1" SAPCC_LLM_API_KEY="<key>" SAPCC_LLM_MODEL="mistral-large-latest"`
+- **Local Ollama / vLLM**: `export SAPCC_LLM_BASE_URL="http://localhost:11434/v1" SAPCC_LLM_MODEL="qwen2.5-coder:14b"`
+- **AWS Bedrock (`pip install boto3`)**: `export SAPCC_LLM_PROVIDER="bedrock" AWS_REGION="us-east-1" SAPCC_LLM_MODEL="us.anthropic.claude-sonnet-4-20250514-v1:0"`
+
+## 9. Wire Into CI & Change Management
 
 - **CI**: Run `ruff check src tests`, `pytest -v`, and `bash scripts/demo_walkthrough.sh` on every PR (see `.github/workflows/ci.yml`).
 - **Change Management (ChaRM / ServiceNow / Jira)**: Attach the generated Markdown Delivery / Fix / Build Reports (`state/records/*.md`) and `sapcc verify-audit` output to your change ticket before any human Transport Owner manually releases a transport.

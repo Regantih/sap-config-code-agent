@@ -55,6 +55,8 @@ TOOL_REGISTRY: dict[str, tuple[str, dict[str, Any]]] = {
     "code_run_unit_tests": ("Run ABAP Unit tests via ADT (0 failures required for gate).", _schema({"object_type": S, "object_name": S}, ["object_type", "object_name"])),
     "code_activate": ("Activate an ABAP object after diff, syntax, ATC, and ABAP Unit gates pass.", _schema({"object_type": S, "object_name": S}, ["object_type", "object_name"])),
     "code_delete": ("Delete an ABAP object (hard-blocked unless explicitly approved in code_deletions).", _schema({"object_type": S, "object_name": S}, ["object_type", "object_name"])),
+    "code_generate": ("Generate ABAP Cloud source (CLAS/DDLS/BDEF) + ABAP Unit test from a custom_code/extension fit-gap item with offline Clean Core static lint (clearly labeled not compiled).", _schema({"fit_gap_item": {"type": "object"}, "sandbox_sid": S, "sandbox_client": S, "workbench_transport": S, "abap_package": S, "filename": S, "max_iterations": {"type": "integer"}}, ["fit_gap_item"])),
+    "code_write_test_fix": ("Run the bounded ABAP Cloud write-test-fix loop (generate -> diff -> create/edit -> syntax -> ATC -> ABAP Unit -> LLM revise) inside an approved change package, or offline static-lint mode without ABAP.", _schema({"fit_gap_item": {"type": "object"}, "object_action": S, "max_iterations": {"type": "integer"}, "offline_sandbox_sid": S, "offline_sandbox_client": S, "offline_workbench_transport": S, "abap_package": S}, ["fit_gap_item"])),
     # Issue-to-Fix Module (6)
     "issue_analyze_recording": ("Analyze a production screen recording (mp4/frame-set) + transcript, redact PII, and create a redacted issue record (never connects to prod).", _schema({"recording_path": S, "transcript": S}, ["recording_path"])),
     "issue_propose_master_data": ("Propose an approvable masked master-data replication package for the approved sandbox.", _schema({"issue_id": S, "sandbox_sid": S, "sandbox_client": S, "customizing_transport": S}, ["issue_id", "sandbox_sid", "sandbox_client", "customizing_transport"])),
@@ -66,6 +68,10 @@ TOOL_REGISTRY: dict[str, tuple[str, dict[str, Any]]] = {
     "req_intake": ("Intake a new-functionality requirement (text, spec doc, or walkthrough recording), redact PII, and emit a structured WorkItem (type=build).", _schema({"title": S, "requirement_text": S, "spec_path": S, "recording_path": S}, ["title", "requirement_text"])),
     "req_fit_gap": ("Run fit-gap analysis (standard config vs custom code vs BAdI/RAP/CDS extension) and detect transport/customizing conflicts.", _schema({"work_id": S}, ["work_id"])),
     "work_deliver_report": ("Generate the unified Delivery Report for any fix or build WorkItem (functional/technical spec, test evidence, conflicts, approvals, risks).", _schema({"work_id": S, "customizing_transport": S, "workbench_transport": S}, ["work_id"])),
+    # Real OData Replication & TabPFN ML (3)
+    "odata_replicate_master_data": ("Pull real Business Partner, Customer, Supplier, Product, and Sales Order samples from SAP Business Accelerator Hub OData sandbox, mask PII, and store dataset.", _schema({"entities": {"type": "array", "items": S}, "top": {"type": "integer"}})),
+    "ml_screen_master_data": ("Screen replicated master-data records for anomalies and inconsistencies using TabPFN ([ml] extra).", _schema({"dataset_path": S, "anomaly_threshold": {"type": "number"}}, ["dataset_path"])),
+    "ml_triage": ("Classify a work item (fix vs build; config vs code vs extension) using TabPFN trained on ticket history CSV with a held-out accuracy report ([ml] extra).", _schema({"title": S, "description": S, "module": S, "priority": S, "history_csv": S}, ["title", "description"])),
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
